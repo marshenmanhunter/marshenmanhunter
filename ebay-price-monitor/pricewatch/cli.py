@@ -148,12 +148,34 @@ def cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_serve(args: argparse.Namespace) -> int:
+    from .service import serve
+
+    raw_every = args.every if args.every is not None else os.environ.get("PRICEWATCH_EVERY", "60")
+    try:
+        every = int(raw_every)
+    except ValueError:
+        print(f"error: PRICEWATCH_EVERY must be a whole number of minutes, got {raw_every!r}", file=sys.stderr)
+        return 2
+    if every < 1:
+        print("error: scan interval must be at least 1 minute", file=sys.stderr)
+        return 2
+    data = args.data or os.environ.get("PRICEWATCH_DATA", "data")
+    return serve(data, every, no_notify=args.no_notify)
+
+
+def _default_config() -> str:
+    """Inside the Docker image PRICEWATCH_DATA=/data, so docker exec commands find the config."""
+    data = os.environ.get("PRICEWATCH_DATA")
+    return os.path.join(data, "config.yaml") if data else "config.yaml"
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="pricewatch", description="Track eBay prices and flag underpriced listings.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def add_config(sp: argparse.ArgumentParser) -> None:
-        sp.add_argument("-c", "--config", default="config.yaml", help="config file (default: config.yaml)")
+        sp.add_argument("-c", "--config", default=_default_config(), help="config file (default: config.yaml)")
         sp.add_argument("--item", help="only this item (name or part of it)")
 
     sp = sub.add_parser("run", help="scan once, print results, send alerts")
@@ -177,8 +199,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--csv", help="export every scan to this CSV file instead")
     sp.set_defaults(func=cmd_report)
 
+    sp = sub.add_parser("serve", help="run forever for a NAS or server (Docker, ZimaOS): never exits on setup errors")
+    sp.add_argument("--data", help="folder holding config.yaml, the database and the log (env PRICEWATCH_DATA, default ./data)")
+    sp.add_argument("--every", type=int, help="minutes between scans (env PRICEWATCH_EVERY, default 60)")
+    sp.add_argument("--no-notify", action="store_true")
+    sp.set_defaults(func=cmd_serve)
+
     sp = sub.add_parser("check", help="test your eBay credentials with one search")
-    sp.add_argument("-c", "--config", default="config.yaml")
+    sp.add_argument("-c", "--config", default=_default_config())
     sp.set_defaults(func=cmd_check)
 
     sp = sub.add_parser("demo", help="simulate 30 days on a fake market, no API keys needed")

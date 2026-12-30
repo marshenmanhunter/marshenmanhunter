@@ -1,0 +1,17 @@
+# pricewatch for ZimaOS: Dashboard > + > Install a customized app > Import, paste this file.
+# Your config, price history and log live in /DATA/AppData/pricewatch on the NAS.
+name: pricewatch
+services:
+  pricewatch:
+    image: ghcr.io/marshenmanhunter/pricewatch:latest
+    container_name: pricewatch
+    restart: unless-stopped
+    environment:
+      PRICEWATCH_EVERY: "60"   # minutes between scans
+      TZ: UTC
+    volumes:
+      - type: bind
+        source: /DATA/AppData/pricewatch
+        target: /data
+        bind:
+          create_host_path: true

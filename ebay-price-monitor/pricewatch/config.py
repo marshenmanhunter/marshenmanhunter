@@ -185,7 +185,17 @@ def load_config(path: str | Path) -> AppConfig:
             "Copy config.example.yaml to config.yaml and edit it."
         )
     # utf-8-sig: Windows defaults to a legacy encoding, and some editors add a BOM.
-    data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}" if mark else ""
+        raise SystemExit(
+            f"{path.name} is not valid YAML{where}: {getattr(exc, 'problem', exc)}. "
+            "Check that lines under a section start with the same number of spaces, and use spaces, not tabs."
+        ) from exc
+    if not isinstance(data, dict):
+        raise SystemExit(f"{path.name} should start with sections like 'ebay:' and 'items:'")
     ebay = data.get("ebay") or {}
     notify = data.get("notify") or {}
     defaults = data.get("defaults") or {}

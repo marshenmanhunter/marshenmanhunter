@@ -1,0 +1,61 @@
+# Builds the pricewatch Docker image and publishes it to GitHub's container registry:
+#   ghcr.io/marshenmanhunter/pricewatch:latest   (from the default branch)
+#   ghcr.io/marshenmanhunter/pricewatch:sha-xxxxxxx   (every build)
+# A NAS (ZimaOS, Unraid, Synology) installs the app by pulling this image.
+# Runs on a push that changes ebay-price-monitor/, or from the Actions tab (Build pricewatch image, Run workflow).
+name: Build pricewatch image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths:
+      - 'ebay-price-monitor/**'
+      - '.github/workflows/pricewatch-image.yml'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run tests
+        working-directory: ebay-price-monitor
+        run: |
+          python -m pip install -r requirements.txt
+          python -m unittest discover -s tests
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/pricewatch
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ebay-price-monitor
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

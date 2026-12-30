@@ -33,8 +33,8 @@ AUTH_HELP = """eBay rejected your keys (invalid_client). The usual causes, most 
   2. Wrong value pasted. client_id = App ID (Client ID). client_secret = Cert ID
      (Client Secret). The Dev ID goes nowhere.
   3. Sandbox keys. Copy from the Production column, not Sandbox.
-  4. A brand-new or just-enabled keyset. Wait a few minutes and try again.
-Run "python -m pricewatch check" to see which keys this tool read and where from."""
+  4. A brand-new or just-enabled keyset. Wait a few minutes and try again."""
+CHECK_HINT = 'Run "python -m pricewatch check" to see which keys this tool read and where from.'
 
 
 @dataclass
@@ -77,7 +77,7 @@ class EbayClient:
             timeout=30,
         )
         if resp.status_code == 401 and "invalid_client" in resp.text:
-            raise EbayAuthError(AUTH_HELP)
+            raise EbayAuthError(f"{AUTH_HELP}\n{CHECK_HINT}")
         if resp.status_code != 200:
             raise EbayError(f"token request failed ({resp.status_code}): {resp.text[:300]}")
         body = resp.json()

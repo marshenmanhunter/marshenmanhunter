@@ -220,6 +220,16 @@ class ConfigTest(unittest.TestCase):
         self.assertIsNone(f.reject_reason(normalize(raw(1, 400, title="Steam Deck OLED 512GB"))))
         self.assertTrue(cfg.database.endswith("pricewatch.db"))
 
+    def test_bad_yaml_gives_readable_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "c.yaml")
+            with open(path, "w") as fh:
+                fh.write("ebay:\n  marketplace: EBAY_US\n   client_id: oops\n")
+            with self.assertRaises(SystemExit) as ctx:
+                load_config(path)
+            self.assertIn("line 3", str(ctx.exception))
+            self.assertIn("spaces", str(ctx.exception))
+
     def test_defaults_merge_exclude_lists(self):
         item = build_item({"exclude_words": ["a"], "deal_pct": 0.3}, {"name": "X", "query": "x", "exclude_words": ["b"]})
         self.assertEqual(item.exclude_words, ["a", "b"])
@@ -383,3 +393,136 @@ class EbayClientTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServiceTest(unittest.TestCase):
+    """The long-running NAS mode: python -m pricewatch serve."""
+
+    def setUp(self):
+        from pricewatch import service
+
+        self.service = service
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = os.path.join(self.tmp.name, "data")
+        os.makedirs(self.data)
+        self.svc = service.Service(__import__("pathlib").Path(self.data), every_minutes=60)
+        self.printed = []
+        self._orig_print = service.print if hasattr(service, "print") else None
+        service.print = lambda *a, **k: self.printed.append(" ".join(str(x) for x in a))
+        self._orig_client = service.EbayClient
+
+    def tearDown(self):
+        del self.service.print
+        self.service.EbayClient = self._orig_client
+        self.tmp.cleanup()
+
+    def write_config(self, keys=True, extra=""):
+        with open(os.path.join(self.data, "config.yaml"), "w") as fh:
+            fh.write("ebay:\n")
+            if keys:
+                fh.write(f"  client_id: {CredentialTest.GOOD_ID}\n  client_secret: {CredentialTest.GOOD_SECRET}\n")
+            fh.write("items:\n  - name: Deck\n    query: steam deck oled\n    require_words: [oled]\n" + extra)
+
+    def use_session(self, session):
+        self.service.EbayClient = lambda cfg: EbayClient(cfg, session=session)
+
+    def test_first_start_creates_config_and_waits(self):
+        delay = self.svc.scan_once()
+        self.assertEqual(delay, self.service.SETUP_RETRY_SECONDS)
+        self.assertTrue(os.path.exists(os.path.join(self.data, "config.yaml")))
+        self.assertIn("created", self.printed[-1])
+        # The created file is the example: it loads, but has no keys yet.
+        delay = self.svc.scan_once()
+        self.assertEqual(delay, self.service.SETUP_RETRY_SECONDS)
+        self.assertIn("waiting for eBay keys", self.printed[-1])
+
+    def test_setup_messages_print_once(self):
+        self.write_config(keys=False)
+        for _ in range(3):
+            self.svc.scan_once()
+        self.assertEqual(sum("waiting for eBay keys" in p for p in self.printed), 1)
+
+    def test_bad_yaml_keeps_running(self):
+        with open(os.path.join(self.data, "config.yaml"), "w") as fh:
+            fh.write("ebay:\n  marketplace: EBAY_US\n   client_id: oops\n")
+        self.assertEqual(self.svc.scan_once(), self.service.SETUP_RETRY_SECONDS)
+        self.assertIn("config problem", self.printed[-1])
+
+    def test_rejected_keys_back_off(self):
+        self.write_config()
+        self.use_session(RejectingSession(total=0))
+        self.assertEqual(self.svc.scan_once(), self.service.AUTH_RETRY_SECONDS)
+        self.assertIn("invalid_client", self.printed[-1])
+        self.assertNotIn("python -m pricewatch check", self.printed[-1])  # no shell in a NAS app
+
+    def test_successful_scan_stores_history(self):
+        self.write_config()
+        self.use_session(FakeSession(total=30))
+        self.assertEqual(self.svc.scan_once(), 60 * 60)
+        self.assertTrue(any("scan done" in p for p in self.printed))
+        store = Store(os.path.join(self.data, "pricewatch.db"))
+        try:
+            rows = store.runs("deck")
+        finally:
+            store.close()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["sample_size"], 30)
+
+    def test_wait_wakes_on_config_edit(self):
+        import threading
+        import time
+
+        self.write_config()
+        self.service.POLL_SECONDS, old = 0.05, self.service.POLL_SECONDS
+        try:
+            path = os.path.join(self.data, "config.yaml")
+            threading.Timer(0.2, lambda: os.utime(path, (time.time() + 5, time.time() + 5))).start()
+            start = time.monotonic()
+            self.svc.wait(30)
+            self.assertLess(time.monotonic() - start, 5)
+            self.assertIn("config.yaml changed", self.printed[-1])
+        finally:
+            self.service.POLL_SECONDS = old
+
+    def test_log_rotates(self):
+        from pathlib import Path
+
+        log = self.service.TeeLog(Path(self.data) / "pricewatch.log", None, max_bytes=100)
+        log.write("x" * 150)
+        log.rotate_if_needed()
+        log.write("fresh\n")
+        log.fh.close()
+        self.assertTrue(os.path.exists(os.path.join(self.data, "pricewatch.log.1")))
+        with open(os.path.join(self.data, "pricewatch.log")) as fh:
+            self.assertEqual(fh.read(), "fresh\n")
+
+
+class ServeProcessTest(unittest.TestCase):
+    def test_sigterm_stops_cleanly(self):
+        import signal
+        import time
+
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {k: v for k, v in os.environ.items() if not k.startswith("EBAY_")}
+            proc = subprocess.Popen([sys.executable, "-m", "pricewatch", "serve", "--data", tmp],
+                                    cwd=here, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and not os.path.exists(os.path.join(tmp, "config.yaml")):
+                time.sleep(0.1)
+            proc.send_signal(signal.SIGTERM)
+            out, _ = proc.communicate(timeout=5)
+            self.assertEqual(proc.returncode, 0)
+            text = out.decode("utf-8")
+            self.assertIn("created", text)
+            self.assertIn("stopped.", text)
+            with open(os.path.join(tmp, "pricewatch.log"), encoding="utf-8") as fh:
+                self.assertIn("stopped.", fh.read())
+
+    def test_bad_interval_rejected(self):
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = dict(os.environ, PRICEWATCH_EVERY="hourly")
+        out = subprocess.run([sys.executable, "-m", "pricewatch", "serve", "--data", "x"],
+                             cwd=here, env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("whole number", out.stderr)

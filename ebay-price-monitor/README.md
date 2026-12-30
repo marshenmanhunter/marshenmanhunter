@@ -5,7 +5,7 @@ Scans eBay on a schedule for items you pick. For each item it:
 1. Tracks the market price over time: asking-price median, spread, daily trend, and a **likely-sold** price estimate.
 2. Flags listings priced well below market and pushes an alert to your phone (ntfy) or Discord.
 
-Uses the official eBay Browse API. No scraping. Runs on macOS, Windows and Linux with Python 3.9 or newer.
+Uses the official eBay Browse API. No scraping. Runs on macOS, Windows and Linux with Python 3.9 or newer, or as a Docker container on a NAS.
 
 ## Get started
 
@@ -14,8 +14,9 @@ Pick your system. Each guide takes you from nothing to scheduled scans.
 - [macOS](#macos)
 - [Windows](#windows)
 - [Linux](#linux)
+- [ZimaOS NAS (or any Docker host)](#zimaos-nas-or-any-docker-host): runs around the clock, no computer left on
 
-Every guide has the same five steps:
+The computer guides share the same five steps:
 
 1. Install Python
 2. Download the code
@@ -281,6 +282,82 @@ cron skips runs while the machine sleeps. A Raspberry Pi or an always-on server 
 | `externally-managed-environment` | You are outside the virtualenv. Run `source .venv/bin/activate`. |
 | `missing eBay credentials` in pricewatch.log | cron ignores `export` lines. Put your keys in config.yaml. |
 
+## ZimaOS NAS (or any Docker host)
+
+A NAS stays on all day, so it scans around the clock without your computer. pricewatch runs as a Docker container. The image is built for Intel/AMD (ZimaBoard, ZimaCube) and ARM machines.
+
+**Tip:** get your eBay keys working on your computer first (`python -m pricewatch check`). Then move the same config.yaml to the NAS.
+
+### 1. Install the app
+
+In the ZimaOS dashboard, click **+**, choose **Install a customized app**, then **Import**. Paste this into the Docker Compose box and install. (Button names come from ZimaOS 1.x and differ a little between versions.)
+
+```yaml
+name: pricewatch
+services:
+  pricewatch:
+    image: ghcr.io/marshenmanhunter/pricewatch:latest
+    container_name: pricewatch
+    restart: unless-stopped
+    environment:
+      PRICEWATCH_EVERY: "60"   # minutes between scans
+      TZ: UTC
+    volumes:
+      - type: bind
+        source: /DATA/AppData/pricewatch
+        target: /data
+        bind:
+          create_host_path: true
+```
+
+The same file sits in this repo at `zimaos/docker-compose.yml`. ZimaOS asks for an app name or icon if it wants one. The app has no web page, so its dashboard tile opens nothing. That is normal.
+
+### 2. Add your config
+
+On first start the app creates `/DATA/AppData/pricewatch/config.yaml` from the example and waits. Either:
+
+- **Upload your own:** open the ZimaOS **Files** app, go to `AppData/pricewatch`, and upload the config.yaml from your computer, replacing the one there.
+- **Edit the created one:** download it, fill in keys and items ([how to edit the config](#edit-your-config)), upload it back.
+
+The app checks the file every second. A scan starts as soon as you save a change. No restart needed.
+
+### 3. Check it works
+
+Open `AppData/pricewatch/pricewatch.log` in the Files app. You see each scan, or a plain message saying what is missing (keys, items, a typo in the file). The log rotates at 5 MB, so it never fills the disk. Price history lives in `pricewatch.db` in the same folder.
+
+### Change, update, report
+
+- **Scan more or less often:** change `PRICEWATCH_EVERY` in the app's settings, then save.
+- **Update to the newest version:** the image tag is `latest`. Use the app's update option if your ZimaOS version shows one. Your config and history stay in AppData either way.
+- **Reports and checks** need SSH access to the NAS (turn it on in ZimaOS settings):
+
+```bash
+docker logs -f pricewatch                              # live output
+docker exec pricewatch python -m pricewatch report     # price trends
+docker exec pricewatch python -m pricewatch check      # test your keys
+docker pull ghcr.io/marshenmanhunter/pricewatch:latest && docker restart pricewatch   # manual update
+```
+
+### Other Docker hosts (Unraid, Synology, TrueNAS, a Raspberry Pi)
+
+Use the compose file above with `source` set to a folder on that machine, or:
+
+```bash
+docker run -d --name pricewatch --restart unless-stopped \
+  -v /path/to/pricewatch-data:/data \
+  ghcr.io/marshenmanhunter/pricewatch:latest
+```
+
+### Common problems on a NAS
+
+| You see | Fix |
+|---|---|
+| `waiting for eBay keys` in the log | Add `client_id` and `client_secret` under `ebay:` in config.yaml. |
+| `eBay rejected your keys (invalid_client)` | The file is fine. See [Get your eBay API keys](#get-your-ebay-api-keys). The app retries every 5 minutes, and right away when you save the file. |
+| `config.yaml is not valid YAML at line N` | Fix the indent on that line. Use spaces, not tabs. |
+| Install fails with `denied` or `unauthorized` pulling the image | The image on GitHub is private. The repo owner sets it public once: GitHub profile > Packages > pricewatch > Package settings > Change visibility > Public. |
+| Nothing in the log for hours | Check the app is running in the dashboard. A stopped app does not scan. |
+
 ---
 
 ## Get your eBay API keys
@@ -404,6 +481,7 @@ Same on every system, inside the activated virtualenv.
 | `python -m pricewatch run --item deck` | One item only (matches part of the name). |
 | `python -m pricewatch run --log pricewatch.log` | Same, output appended to a file. |
 | `python -m pricewatch loop --every 60` | Scan every 60 minutes until Ctrl+C. Simple alternative to step 5. |
+| `python -m pricewatch serve --data DIR` | Run forever for a NAS or server: waits for config, survives errors, rescans when config changes, logs to DIR/pricewatch.log. The Docker image runs this. |
 | `python -m pricewatch report` | Trend per item: daily median chart, 1d/7d/30d change, likely-sold median, cheapest listings. |
 | `python -m pricewatch report --csv prices.csv` | Export every scan for a spreadsheet. |
 | `python -m pricewatch check` | Test your keys. |
@@ -446,8 +524,12 @@ pricewatch/
   report.py    terminal output, CSV export
   demo.py      fake market simulator
   cli.py       commands
+  service.py   long-running NAS/server mode (serve)
 scheduling/
   install-mac.sh        launchd job for macOS
   install-windows.ps1   Task Scheduler job for Windows
+zimaos/
+  docker-compose.yml    ZimaOS custom app install
+Dockerfile              container image (built by .github/workflows/pricewatch-image.yml)
 tests/                  python -m unittest discover -s tests
 ```
