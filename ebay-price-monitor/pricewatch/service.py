@@ -123,19 +123,18 @@ class Service:
             self.status(f"config problem: {exc}. Fix {self.config_path.name} and save it.")
             return SETUP_RETRY_SECONDS
 
+        hints = "".join(f"\n  ! {p}" for p in credential_problems(cfg))
+        if not (cfg.client_id and cfg.client_secret):
+            self.status(f"waiting for eBay keys: add client_id and client_secret under ebay: in config.yaml.{hints}")
+            return SETUP_RETRY_SECONDS
         try:
             client = EbayClient(cfg)
             client.token()
         except EbayAuthError:
-            hints = "".join(f"\n  ! {p}" for p in credential_problems(cfg))
             self.status(f"{AUTH_HELP}{hints}\nRetrying every {AUTH_RETRY_SECONDS // 60} minutes, or right away when you save config.yaml.")
             return AUTH_RETRY_SECONDS
-        except EbayError as exc:
-            hints = "".join(f"\n  ! {p}" for p in credential_problems(cfg))
-            self.status(f"waiting for eBay keys: {exc}{hints}")
-            return SETUP_RETRY_SECONDS
-        except OSError as exc:  # DNS failure, no internet, eBay unreachable
-            self.status(f"network problem reaching eBay: {exc}. Retrying in 5 minutes.")
+        except (EbayError, OSError) as exc:  # eBay outage, DNS failure, no internet
+            self.status(f"could not reach eBay: {exc}. Retrying in {AUTH_RETRY_SECONDS // 60} minutes.")
             return AUTH_RETRY_SECONDS
 
         self.last_status = None  # setup is fine; future setup problems print again

@@ -455,6 +455,17 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("invalid_client", self.printed[-1])
         self.assertNotIn("python -m pricewatch check", self.printed[-1])  # no shell in a NAS app
 
+    def test_ebay_outage_is_not_blamed_on_keys(self):
+        class OutageSession(FakeSession):
+            def post(self, url, **kw):
+                return FakeResp(503, {"error": "service unavailable"})
+
+        self.write_config()
+        self.use_session(OutageSession(total=0))
+        self.assertEqual(self.svc.scan_once(), self.service.AUTH_RETRY_SECONDS)
+        self.assertIn("could not reach eBay", self.printed[-1])
+        self.assertNotIn("keys", self.printed[-1])
+
     def test_successful_scan_stores_history(self):
         self.write_config()
         self.use_session(FakeSession(total=30))
