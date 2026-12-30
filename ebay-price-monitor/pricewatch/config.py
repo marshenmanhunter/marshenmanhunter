@@ -190,6 +190,8 @@ class AppConfig:
     ntfy_topic: str | None = None
     ntfy_server: str = "https://ntfy.sh"
     discord_webhook: str | None = None
+    notify_problems: bool = True  # phone alert when scanning breaks (keys rejected, eBay unreachable)
+    auto_update: bool = False  # install new versions without asking (needs Docker access)
     scan_every_minutes: int | None = None  # None = use --every / PRICEWATCH_EVERY
     web_password: str | None = None
     web_password_hash: str | None = None
@@ -289,6 +291,8 @@ def load_config(path: str | Path) -> AppConfig:
         ntfy_topic=os.environ.get("PRICEWATCH_NTFY_TOPIC") or notify.get("ntfy_topic") or None,
         ntfy_server=notify.get("ntfy_server", "https://ntfy.sh").rstrip("/"),
         discord_webhook=os.environ.get("PRICEWATCH_DISCORD_WEBHOOK") or notify.get("discord_webhook") or None,
+        notify_problems=bool(notify.get("problem_alerts", True)),
+        auto_update=bool((data.get("updates") or {}).get("auto", False)),
         scan_every_minutes=every,
         web_password=os.environ.get("PRICEWATCH_WEB_PASSWORD") or (str(web["password"]) if web.get("password") else None),
         web_password_hash=web.get("password_hash") or None,

@@ -251,3 +251,25 @@ pre.log { background: var(--surface-1); border: 1px solid var(--border); border-
 .mt10 { margin-top: 10px; }
 .mt12 { margin-top: 12px; }
 .mt14 { margin-top: 14px; }
+
+/* settings: guided phone alerts and updates */
+.card-head { display: flex; align-items: center; gap: 10px; }
+.card-head h2 { margin: 0; }
+.step { display: flex; gap: 14px; padding: 14px 0; border-top: 1px solid var(--border); }
+.step:first-of-type { border-top: none; }
+.step-n { flex: 0 0 28px; height: 28px; border-radius: 50%; background: var(--surface-2); color: var(--text-primary); font-weight: 600; display: flex; align-items: center; justify-content: center; font-size: 14px; }
+.step-body { flex: 1; min-width: 0; }
+.step-body h3 { margin: 3px 0 10px; font-size: 15px; }
+.step-body p { margin: 0 0 8px; }
+.connect { display: flex; gap: 24px; flex-wrap: wrap; }
+.connect-col { flex: 1 1 240px; min-width: 0; }
+.connect-col h4 { margin: 0 0 8px; font-size: 14px; }
+.qr { display: block; width: 168px; height: 168px; border-radius: 8px; border: 1px solid var(--border); background: #fff; margin-bottom: 8px; }
+.steps-list { margin: 0; padding-left: 18px; }
+.steps-list li { margin-bottom: 6px; }
+.topic-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+code.topic, code.cmd { font-size: 14px; padding: 4px 8px; border-radius: 6px; background: var(--surface-2); color: var(--text-primary); word-break: break-all; }
+code.topic { font-size: 15px; font-weight: 600; }
+.offscreen { position: fixed; left: -9999px; top: 0; }
+details.card > summary { cursor: pointer; list-style: revert; }
+details.card > summary .inline-h { display: inline; margin: 0; }

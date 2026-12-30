@@ -2,6 +2,8 @@
 # Your config, price history and log live in /DATA/AppData/pricewatch on the NAS.
 # Web page: http://<your NAS address>:8399 (the app tile opens it).
 # Port 8399 taken by another app? Change only the "published" number below, then open that port instead.
+# The docker.sock line lets the web page's Update button install new versions. Remove it if you
+# prefer to update by hand; everything else keeps working.
 name: pricewatch
 services:
   pricewatch:
@@ -21,6 +23,9 @@ services:
         target: /data
         bind:
           create_host_path: true
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
 x-casaos:
   id: io.github.marshenmanhunter.pricewatch
   main: pricewatch
@@ -33,7 +38,7 @@ x-casaos:
   tagline:
     en_US: eBay price tracker and deal alerts
   category: Finance
-  version: "0.2.0"
+  version: "0.3.0"
   architectures:
     - amd64
     - arm64

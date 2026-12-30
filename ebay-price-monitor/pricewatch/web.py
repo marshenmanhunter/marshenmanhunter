@@ -20,6 +20,7 @@ import io
 import json
 import math
 import mimetypes
+import os
 import re
 import secrets
 import threading
@@ -133,6 +134,7 @@ class App:
             "last_full_end": svc.last_full_end,
             "interval": svc.interval_minutes(),
             "call_limit": 5000,
+            "update": svc.updater.status() if svc.updater else None,
             "items": [],
             "archived": 0,
             "config_error": None,
@@ -350,6 +352,12 @@ class App:
             "ship_to_zip": cfg.ship_to_zip or "",
             "ntfy_topic": cfg.ntfy_topic or "",
             "ntfy_server": cfg.ntfy_server,
+            "ntfy_app_link": self.ntfy_links(cfg)[0],
+            "ntfy_web_link": self.ntfy_links(cfg)[1],
+            "ntfy_from_env": bool(os.environ.get("PRICEWATCH_NTFY_TOPIC")),
+            "notify_problems": cfg.notify_problems,
+            "notify_suspicious": bool(cfg.defaults.get("notify_suspicious", False)),
+            "auto_update": cfg.auto_update,
             "discord": mask(cfg.discord_webhook) if cfg.discord_webhook else "",
             "scan_every_minutes": cfg.scan_every_minutes,
             "default_every": raw_every,
@@ -484,7 +492,10 @@ class App:
 
     def save_settings(self, body: dict) -> dict:
         allowed = {"client_id", "client_secret", "marketplace", "ship_to_zip", "ship_to_country", "ntfy_topic",
+                   "ntfy_server", "notify_problems", "auto_update",
                    "discord_webhook", "scan_every_minutes", "web_password", "defaults"}
+        if "ntfy_topic" in body and body["ntfy_topic"] and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(body["ntfy_topic"]).strip()):
+            raise ApiError(400, "A topic uses only letters, numbers, - and _ (no spaces), up to 64 characters.")
         s = {k: v for k, v in body.items() if k in allowed}
         if s.get("marketplace") and str(s["marketplace"]).upper() not in MARKETPLACE_CURRENCY:
             raise ApiError(400, "unknown marketplace")
@@ -529,6 +540,46 @@ class App:
         except (EbayError, OSError) as exc:
             return {"ok": False, "message": f"Could not reach eBay: {exc}", "problems": probs}
         return {"ok": True, "message": "eBay accepted your keys.", "problems": probs}
+
+    @staticmethod
+    def ntfy_links(cfg: AppConfig) -> tuple[str, str]:
+        """(link that subscribes the Android app, web page of the topic). Empty without a topic."""
+        if not cfg.ntfy_topic:
+            return "", ""
+        server = cfg.ntfy_server.rstrip("/")
+        host = server.split("://", 1)[-1]
+        insecure = "&secure=false" if server.startswith("http://") else ""
+        return f"ntfy://{host}/{cfg.ntfy_topic}?display=pricewatch{insecure}", f"{server}/{cfg.ntfy_topic}"
+
+    def ntfy_qr(self) -> bytes:
+        import io
+
+        import segno
+
+        cfg = self.cfg()
+        link = self.ntfy_links(cfg)[0]
+        if not link:
+            raise ApiError(404, "no topic yet")
+        buf = io.BytesIO()
+        segno.make(link, error="m").save(buf, kind="svg", scale=6, border=2, dark="#000000", light="#ffffff",
+                                          xmldecl=False, svgns=True, title="Scan to subscribe in the ntfy app")
+        return buf.getvalue()
+
+    def update_check(self) -> dict:
+        if not self.svc.updater:
+            raise ApiError(400, "updates work only when pricewatch runs as the NAS app")
+        return self.svc.updater.check()
+
+    def update_install(self) -> dict:
+        from .updater import UpdateError
+
+        if not self.svc.updater:
+            raise ApiError(400, "updates work only when pricewatch runs as the NAS app")
+        try:
+            self.svc.updater.install()
+        except UpdateError as exc:
+            raise ApiError(400, str(exc)) from None
+        return {"ok": True, "message": "Updating. The page comes back in about a minute."}
 
     def test_notify(self) -> dict:
         cfg = self.cfg()
@@ -817,6 +868,18 @@ class Handler(BaseHTTPRequestHandler):
     @route("POST", r"/api/check-keys")
     def r_check(self, q):
         self._json(200, self.app.check_keys())
+
+    @route("GET", r"/api/ntfy-qr\.svg")
+    def r_ntfy_qr(self, q):
+        self._send(200, self.app.ntfy_qr(), "image/svg+xml")
+
+    @route("POST", r"/api/update/check")
+    def r_update_check(self, q):
+        self._json(200, self.app.update_check())
+
+    @route("POST", r"/api/update/install")
+    def r_update_install(self, q):
+        self._json(200, self.app.update_install())
 
     @route("POST", r"/api/test-notify")
     def r_test_notify(self, q):

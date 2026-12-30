@@ -9,6 +9,8 @@ crash mid-write never leaves a half-written config.
 
 from __future__ import annotations
 
+import re
+
 import hashlib
 import os
 import secrets
@@ -338,6 +340,18 @@ def save_settings(path: Path, s: dict[str, Any]) -> None:
             notify["ntfy_topic"] = str(s["ntfy_topic"] or "").strip()
         if s.get("discord_webhook") is not None:
             notify["discord_webhook"] = str(s["discord_webhook"]).strip()
+        if "ntfy_server" in s:
+            server = str(s["ntfy_server"] or "").strip().rstrip("/")
+            if server and not re.match(r"^https?://[^\s/]+", server):
+                raise ValueError("the ntfy server must start with https://")
+            if server and server != "https://ntfy.sh":
+                notify["ntfy_server"] = server
+            else:
+                notify.pop("ntfy_server", None)
+        if "notify_problems" in s:
+            notify["problem_alerts"] = bool(s["notify_problems"])
+        if "auto_update" in s:
+            _section(doc, "updates")["auto"] = bool(s["auto_update"])
         if "scan_every_minutes" in s:
             v = s["scan_every_minutes"]
             if v in (None, ""):

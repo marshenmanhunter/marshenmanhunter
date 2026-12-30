@@ -26,4 +26,7 @@ VOLUME /data
 EXPOSE 8399
 HEALTHCHECK --interval=60s --timeout=5s --start-period=20s --retries=3 \
   CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/' % os.environ.get('PRICEWATCH_WEB_PORT','8399'), timeout=4)" || exit 1
+# Set by the GitHub build; the web page compares it with the newest image to offer updates.
+ARG PRICEWATCH_REVISION=""
+ENV PRICEWATCH_REVISION=$PRICEWATCH_REVISION
 CMD ["python", "-m", "pricewatch", "serve"]

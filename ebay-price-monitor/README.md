@@ -310,6 +310,9 @@ services:
         target: /data
         bind:
           create_host_path: true
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
 x-casaos:
   id: io.github.marshenmanhunter.pricewatch
   main: pricewatch
@@ -322,7 +325,7 @@ x-casaos:
   tagline:
     en_US: eBay price tracker and deal alerts
   category: Finance
-  version: "0.2.0"
+  version: "0.3.0"
   architectures:
     - amd64
     - arm64
@@ -348,18 +351,29 @@ Click **+ Add item**. Type a name and the search words, tick the conditions, and
 
 Your price history and keys carry over. On the first start, the app moves the items list out of config.yaml and into the web page, and keeps the old file as `config.yaml.bak`.
 
-1. Open the app's settings in ZimaOS and add the port: host `8399`, container `8399`, TCP. Or remove the app and import the new compose file above. Your data in `AppData/pricewatch` stays either way.
-2. Get the newest image. See [Update to a newer version](#update-to-a-newer-version).
+Remove the app in the ZimaOS dashboard (leave its data), then import the compose file above. Your data in `AppData/pricewatch` stays. You do this once: the new file adds the web page port and the Docker access the Update button needs.
 
 ### Update to a newer version
 
-Over SSH on the NAS, run:
+The page checks GitHub for a new version every 6 hours. When one is ready, a green banner says so. Click **Update now**. The app downloads the new version, restarts on it, and the page comes back by itself, usually within a minute. If the new version fails to start, the old one comes back on its own and the page tells you why.
+
+Tick **Install new versions on their own** in Settings > Updates to skip the click. It installs between scans.
+
+The button needs this line in the compose file, which the file above has:
+
+```yaml
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+```
+
+It gives pricewatch control of Docker on the NAS. pricewatch uses it for one thing: replacing its own container with the new version. If you would rather not grant that, delete those three lines. Everything else works, and Settings > Updates shows a command to update by hand over SSH:
 
 ```bash
 cd /var/lib/casaos/apps/pricewatch && sudo docker compose pull && sudo docker compose up -d
 ```
 
-`pull` downloads the new image, and `up -d` swaps the container to it. A plain restart keeps running the old image, so it does not update anything. If that folder does not exist on your ZimaOS version, run `ls /var/lib/casaos/apps` to find the app's folder. Your items, history and keys live in `AppData/pricewatch` and stay put.
+`pull` downloads the new image, and `up -d` swaps the container to it. A plain restart keeps the old image. If that folder does not exist on your ZimaOS version, run `ls /var/lib/casaos/apps` to find the app's folder.
 
 ### What the web page does
 
@@ -368,7 +382,7 @@ cd /var/lib/casaos/apps/pricewatch && sudo docker compose pull && sudo docker co
 - **Scan every:** each item can have its own schedule, like every 15 minutes for a hot item and hourly for the rest. Blank follows the app's schedule. Test search shows what the schedule costs per day.
 - **Edit:** change anything about an item. Renaming keeps its history. Changing the search drops listings that stop matching without counting them as sales, so the likely-sold price stays honest.
 - **Remove** moves an item to **Archived** with its history. Restore it later, merge its history into another item, or delete it for good.
-- **Settings:** eBay keys, your zip code, phone alerts (with a **Send test alert** button), minutes between scans, and an optional page password.
+- **Settings:** eBay keys, your zip code, a guided phone alert setup, Discord, minutes between scans, updates, and an optional page password.
 - **Log:** the live scan output.
 - **Scan now** at the top runs every item at once. Each item page has its own Scan now.
 
@@ -480,13 +494,18 @@ Rules of thumb for items:
 
 ## Phone alerts
 
-**ntfy** (free, no account):
+Using the web page? Open **Settings > Phone alerts** and follow the four steps:
 
-1. Install the ntfy app from the Google Play Store or Apple App Store.
-2. Tap + and subscribe to a topic name nobody would guess, such as `pricewatch-k3j9x2`. Anyone who knows the name sees your alerts.
-3. Put the same name in `notify.ntfy_topic`.
+1. **Get the ntfy app.** Free, no account. Links for Android and iPhone are on the page.
+2. **Create your private topic.** One click makes a random name. On Android, scan the QR code with your camera and the app subscribes. On iPhone, open ntfy, tap +, and type the name the page shows (Copy button included).
+3. **Send a test alert.** The page lists fixes if nothing arrives.
+4. **Choose what to send:** deals always, plus "check carefully" listings and problem alerts (eBay rejects your keys or scans keep failing, and again when it works) if you want them.
 
-**Discord:** in your server, open **Server Settings > Integrations > Webhooks**, create a webhook, copy its URL into `notify.discord_webhook`.
+Anyone who knows the topic name can read the alerts, so keep the random one.
+
+Without the web page, put the topic in `notify.ntfy_topic` in config.yaml, and subscribe to the same name in the app.
+
+**Discord:** in your server, open **Server Settings > Integrations > Webhooks**, create a webhook, and paste its URL in Settings > Discord alerts (or `notify.discord_webhook`).
 
 Alerts show price, discount, seller feedback and a link that opens the listing.
 
@@ -580,6 +599,7 @@ pricewatch/
   cli.py       commands
   service.py   long-running NAS/server mode (serve)
   web.py       the web page's server and API
+  updater.py   the Update button: checks GitHub for new versions and swaps the container
   configedit.py  saves changes from the web page
   web/         the web page itself (HTML, CSS, JavaScript, no outside libraries)
 scheduling/

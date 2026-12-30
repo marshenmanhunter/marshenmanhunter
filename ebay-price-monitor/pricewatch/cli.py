@@ -221,6 +221,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--no-web", action="store_true", help="scan only, no web page")
     sp.set_defaults(func=cmd_serve)
 
+    sp = sub.add_parser("update-helper", help="used by the web page's Update button (inside Docker)")
+    sp.add_argument("container")
+    sp.add_argument("--data", default=None)
+    sp.set_defaults(func=lambda a: __import__("pricewatch.updater", fromlist=["run_helper"]).run_helper(a.container, a.data))
+
     sp = sub.add_parser("check", help="test your eBay credentials with one search")
     sp.add_argument("-c", "--config", default=_default_config())
     sp.set_defaults(func=cmd_check)

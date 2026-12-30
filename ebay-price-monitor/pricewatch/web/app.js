@@ -98,6 +98,8 @@ async function busy(btn, label, fn) {
 // ---------- global state + status bar ----------
 
 let STATE = null;
+let BUILD;  // revision this page loaded with
+let updatePoll = null;
 let lastScanSeen = null;
 const onStateChange = [];
 
@@ -106,6 +108,9 @@ async function refreshState() {
     STATE = await api("GET", "/api/state");
   } catch (e) { return; }
   CURRENCY = STATE.currency || "USD";
+  const rev = STATE.update ? STATE.update.current : null;
+  if (BUILD === undefined) BUILD = rev;
+  else if (rev && rev !== BUILD) { location.reload(); return; }  // an update just finished
   renderStatus();
   renderBanner();
   const sig = JSON.stringify(STATE.items.map((i) => [i.key, i.last && i.last.id, i.last_error_ts]));
@@ -132,6 +137,22 @@ function renderStatus() {
   el.append(b);
 }
 
+function watchUpdate() {
+  if (updatePoll) return;
+  updatePoll = setInterval(refreshState, 3000);
+  setTimeout(() => { clearInterval(updatePoll); updatePoll = null; }, 300000);
+}
+
+async function installUpdate(btn) {
+  if (!(await confirmModal("Update pricewatch now?", "The app restarts on the new version. Scanning pauses for about a minute. Your items, history and settings stay. If the new version fails to start, the old one comes back on its own.", "Update now"))) return;
+  try {
+    await busy(btn, "Downloading...", () => api("POST", "/api/update/install"));
+    toast("Updating. The page comes back on its own in about a minute.");
+    watchUpdate();
+    refreshState();
+  } catch (e) { toast(e.message, true); }
+}
+
 function renderBanner() {
   const st = STATE, el = $("#banner");
   el.replaceChildren();
@@ -140,6 +161,22 @@ function renderBanner() {
   else if (!st.has_keys) msg = "Add your eBay keys to start scanning.";
   else if (st.problem && st.problem.indexOf("rejected") >= 0) { msg = "eBay rejected your keys. Open Settings to check them."; cls = "bad"; }
   else if (st.problem && st.phase !== "scanning") msg = st.problem;
+  const up = st.update;
+  if (!msg && up && up.installing) {
+    el.append(h("div", { class: "banner" }, h("div", { class: "box good" }, h("span", {}, "Updating pricewatch. The page comes back on its own in about a minute."))));
+    watchUpdate();
+    return;
+  }
+  if (!msg && up && up.last_result && !up.last_result.ok && Date.now() / 1000 - up.last_result.ts < 86400) {
+    msg = "The last update failed, so the old version kept running: " + up.last_result.message.replace(/^update failed, kept the old version: /, "");
+  }
+  if (!msg && up && up.available) {
+    const b = up.can_install ? h("button", { class: "primary", onclick: (e) => installUpdate(e.target) }, "Update now") : null;
+    el.append(h("div", { class: "banner" }, h("div", { class: "box good" },
+      h("span", {}, "A new version of pricewatch is ready."), h("span", { class: "actions" }, b,
+        location.hash.startsWith("#/settings") ? null : h("a", { class: "btn", href: "#/settings" }, up.can_install ? "What's new" : "How to update")))));
+    return;
+  }
   if (!msg) return;
   el.append(h("div", { class: "banner" }, h("div", { class: "box " + cls },
     h("span", {}, msg), location.hash.startsWith("#/settings") ? null : h("a", { class: "btn", href: "#/settings" }, "Open Settings"))));
@@ -812,18 +849,6 @@ async function pageSettings(app) {
   }) }, "Save and test keys");
   const checkBtn = h("button", { onclick: () => busy(checkBtn, "Checking...", async () => showCheck(await api("POST", "/api/check-keys"))) }, "Test keys");
 
-  const topic = h("input", { type: "text", value: st.ntfy_topic, placeholder: "pricewatch-" + Math.random().toString(36).slice(2, 8) });
-  const discord = h("input", { type: "password", placeholder: st.discord ? "set. Leave blank to keep" : "https://discord.com/api/webhooks/...", autocomplete: "off" });
-  const saveAlerts = h("button", { class: "primary", onclick: () => busy(saveAlerts, "Saving...", async () => {
-    const body = { ntfy_topic: topic.value.trim() };
-    if (discord.value.trim()) body.discord_webhook = discord.value.trim();
-    try { await api("POST", "/api/settings", body); toast("Saved."); } catch (e) { toast(e.message, true); }
-  }) }, "Save");
-  const useSuggested = h("button", { class: "link small", type: "button", onclick: () => { topic.value = topic.placeholder; } }, "Use a random topic name");
-  const testNotify = h("button", { onclick: () => busy(testNotify, "Sending...", async () => {
-    try { const r = await api("POST", "/api/test-notify"); toast(r.message, !r.ok); } catch (e) { toast(e.message, true); }
-  }) }, "Send test alert");
-
   const every = h("input", { type: "number", min: 1, value: st.scan_every_minutes ?? "", placeholder: String(st.default_every) });
   const saveEvery = h("button", { class: "primary", onclick: () => busy(saveEvery, "Saving...", async () => {
     try { await api("POST", "/api/settings", { scan_every_minutes: every.value === "" ? null : Number(every.value) }); toast("Saved. The next scan follows the new interval."); setTimeout(refreshState, 1500); }
@@ -849,10 +874,8 @@ async function pageSettings(app) {
       h("div", { class: "row" }, field("App ID (Client ID)", cid), field("Cert ID (Client Secret)", sec)),
       h("div", { class: "row" }, field("Marketplace", market), field("Your zip code", zip, "So prices include real shipping to you."), field("Country", country)),
       h("div", { class: "actions" }, saveKeys, checkBtn), keyResult),
-    h("div", { class: "card" }, h("h2", {}, "Phone alerts"),
-      h("p", { class: "muted small" }, "Install the free ntfy app, subscribe to a topic name nobody would guess, and enter the same name here."),
-      h("div", { class: "row" }, field("ntfy topic", h("div", {}, topic, useSuggested)), field("Discord webhook", discord, "Optional. Server settings > Integrations > Webhooks.")),
-      h("div", { class: "actions" }, saveAlerts, testNotify)),
+    alertsCard(st, field),
+    discordCard(st, field),
     h("div", { class: "card" }, h("h2", {}, "Scanning"),
       h("div", { class: "row" }, field("Minutes between scans", every, "Blank uses the app default (" + st.default_every + "). Each item costs 1 API call per 200 listings, per scan. eBay allows about 5,000 a day.")),
       h("div", { class: "actions" }, saveEvery)),
@@ -860,7 +883,168 @@ async function pageSettings(app) {
       h("p", { class: "muted small" }, st.password_set ? "This page asks for a password." : "No password. Anyone on your home network can open this page. Set one if others share your network."),
       st.password_from_env ? h("p", { class: "small" }, "Set by the PRICEWATCH_WEB_PASSWORD environment variable.") : h("div", { class: "row" }, field("Password", pw)),
       st.password_from_env ? null : h("div", { class: "actions" }, savePw, clearPw)),
+    updatesCard(),
     h("p", { class: "muted small pad" }, "pricewatch " + (STATE ? STATE.version : "") + ". Database: " + st.database));
+}
+
+// ---------- settings: phone alerts ----------
+
+const NTFY_STORES = [
+  ["Android (Google Play)", "https://play.google.com/store/apps/details?id=io.heckel.ntfy"],
+  ["iPhone (App Store)", "https://apps.apple.com/us/app/ntfy/id1625396347"],
+  ["Android (F-Droid)", "https://f-droid.org/en/packages/io.heckel.ntfy/"],
+];
+
+function randomTopic() {
+  const abc = "abcdefghijkmnpqrstuvwxyz23456789";  // no look-alikes (l, 1, o, 0)
+  const bytes = crypto.getRandomValues(new Uint8Array(10));
+  return "pricewatch-" + Array.from(bytes, (b) => abc[b % abc.length]).join("");
+}
+
+/* Copy that also works on plain http (a NAS address), where the clipboard API is off. */
+function copyButton(text, label) {
+  return h("button", { type: "button", class: "small", onclick: async (e) => {
+    let ok = false;
+    try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); ok = true; } } catch (_) { ok = false; }
+    if (!ok) {
+      const t = h("textarea", { class: "offscreen", readonly: true }, text);
+      document.body.append(t); t.select();
+      try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+      t.remove();
+    }
+    toast(ok ? "Copied." : "Select the text and copy it by hand.", !ok);
+    if (ok) { e.target.textContent = "Copied"; setTimeout(() => { e.target.textContent = label || "Copy"; }, 1500); }
+  } }, label || "Copy");
+}
+
+function alertsCard(st, field) {
+  const card = h("div", { class: "card", id: "phone-alerts" });
+  const save = async (body, msg) => {
+    await api("POST", "/api/settings", body);
+    if (msg) toast(msg);
+    const fresh = await api("GET", "/api/settings");
+    card.replaceWith(alertsCard(fresh, field));
+  };
+  const on = !!st.ntfy_topic;
+  const step = (n, title, ...body) => h("div", { class: "step" }, h("div", { class: "step-n" }, String(n)), h("div", { class: "step-body" }, h("h3", {}, title), ...body));
+
+  // step 2: connect the phone
+  let connect;
+  if (!on) {
+    const make = h("button", { class: "primary", onclick: () => busy(make, "Creating...", () => save({ ntfy_topic: randomTopic() }, "Topic created. Now subscribe on your phone.").catch((e) => toast(e.message, true))) }, "Create my private topic");
+    connect = [h("p", { class: "small" }, "pricewatch sends alerts to a topic, a private channel name. Your phone subscribes to the same name. A random name keeps strangers out, because anyone who knows the name can read the alerts."), h("div", { class: "actions" }, make)];
+  } else {
+    connect = [
+      h("div", { class: "connect" },
+        h("div", { class: "connect-col" }, h("h4", {}, "Android"),
+          h("img", { class: "qr", src: "/api/ntfy-qr.svg?t=" + encodeURIComponent(st.ntfy_topic), alt: "QR code that subscribes the ntfy app to your topic", width: 168, height: 168 }),
+          h("p", { class: "small" }, "Point your phone camera at this code and tap the link. The ntfy app opens and subscribes."),
+          h("p", { class: "small" }, "Reading this on your phone? ", h("a", { href: st.ntfy_app_link }, "Tap here to subscribe"), ".")),
+        h("div", { class: "connect-col" }, h("h4", {}, "iPhone"),
+          h("ol", { class: "small steps-list" },
+            h("li", {}, "Open the ntfy app and tap ", h("b", {}, "+"), "."),
+            h("li", {}, "Type this topic exactly:", h("div", { class: "topic-line" }, h("code", { class: "topic" }, st.ntfy_topic), copyButton(st.ntfy_topic))),
+            h("li", {}, st.ntfy_server === "https://ntfy.sh" ? "Leave the server as it is and tap Subscribe." : "Turn on \u201cUse another server\u201d, enter " + st.ntfy_server + ", and tap Subscribe."),
+            h("li", {}, "Allow notifications when your iPhone asks.")))),
+    ];
+  }
+
+  // step 3: test
+  const result = h("div");
+  const test = h("button", { class: on ? "primary" : "", disabled: !on, onclick: () => busy(test, "Sending...", async () => {
+    try {
+      const r = await api("POST", "/api/test-notify");
+      result.replaceChildren(h("div", { class: "box small mt10 " + (r.ok ? "good" : "bad") },
+        h("b", {}, r.ok ? "Sent. It should reach your phone within a few seconds." : r.message),
+        h("div", { class: "mt8" }, "Nothing arrived?"),
+        h("ul", { class: "reason-list" },
+          h("li", {}, "Check the topic in the app matches ", h("code", {}, st.ntfy_topic || ""), " exactly. Capital letters count."),
+          h("li", {}, "iPhone: Settings > Notifications > ntfy > Allow Notifications."),
+          h("li", {}, "Android: open ntfy, tap the topic, then the three dots > Send test notification. If that fails too, the phone blocks ntfy. Allow its notifications and turn off battery optimization for it.")),
+      ));
+    } catch (e) { toast(e.message, true); }
+  }) }, "Send a test alert");
+
+  // what to send
+  const box = (checked, disabled, onchange) => h("input", { type: "checkbox", checked, disabled, onchange });
+  const opts = h("div", { class: "stack" },
+    h("label", { class: "inline" }, box(true, true), "Deals: listings well below the going price"),
+    h("label", { class: "inline" }, box(st.notify_suspicious, false, (e) => save({ defaults: { notify_suspicious: e.target.checked } }, "Saved. Items with their own setting keep it.").catch((x) => toast(x.message, true))),
+      "Check carefully: cheap listings with warning signs (new seller, vague title)"),
+    h("label", { class: "inline" }, box(st.notify_problems, false, (e) => save({ notify_problems: e.target.checked }, "Saved.").catch((x) => toast(x.message, true))),
+      "Problems: eBay rejects your keys or scans keep failing, and again when it works"));
+
+  // own name / own server
+  const own = h("input", { type: "text", value: st.ntfy_topic, placeholder: "pricewatch-yourname-k3j9", autocomplete: "off" });
+  const server = h("input", { type: "text", value: st.ntfy_server, placeholder: "https://ntfy.sh" });
+  const saveOwn = h("button", { onclick: () => busy(saveOwn, "Saving...", () => save({ ntfy_topic: own.value.trim(), ntfy_server: server.value.trim() }, "Saved. Subscribe to the new name on your phone.").catch((e) => toast(e.message, true))) }, "Save");
+  const advanced = h("details", { class: "mt12" }, h("summary", { class: "small" }, "Use my own topic name or ntfy server"),
+    h("div", { class: "row mt10" }, field("Topic", own, "Letters, numbers, - and _. Hard to guess."), field("Server", server, "Keep https://ntfy.sh unless you run your own.")),
+    h("div", { class: "actions" }, saveOwn));
+
+  const off = on && !st.ntfy_from_env ? h("button", { class: "danger", onclick: async () => {
+    if (!(await confirmModal("Turn off phone alerts?", "pricewatch stops sending to your phone. You can set it up again any time.", "Turn off", true))) return;
+    save({ ntfy_topic: "" }, "Phone alerts off.").catch((e) => toast(e.message, true));
+  } }, "Turn off phone alerts") : null;
+
+  render(card,
+    h("div", { class: "card-head" }, h("h2", {}, "Phone alerts"), h("span", { class: "badge " + (on ? "good" : "") }, on ? "On" : "Off")),
+    h("p", { class: "muted small" }, "Free, through the ntfy app. No account and no sign-up. A deal reaches your phone within seconds of the scan that finds it."),
+    st.ntfy_from_env ? h("div", { class: "box warn small mb12" }, "The topic comes from the PRICEWATCH_NTFY_TOPIC setting in the app's environment, which wins over this page.") : null,
+    step(1, "Get the ntfy app", h("div", { class: "actions" }, NTFY_STORES.map(([label, url]) => h("a", { class: "btn", href: url, target: "_blank", rel: "noopener" }, label)))),
+    step(2, on ? "Subscribe on your phone" : "Create your private topic", ...connect),
+    step(3, "Test it", h("div", { class: "actions" }, test), result),
+    step(4, "Choose what to send", opts),
+    advanced,
+    off ? h("div", { class: "actions mt14" }, off) : null);
+  return card;
+}
+
+function discordCard(st, field) {
+  const discord = h("input", { type: "password", placeholder: st.discord ? "set. Leave blank to keep" : "https://discord.com/api/webhooks/...", autocomplete: "off" });
+  const saveD = h("button", { class: "primary", onclick: () => busy(saveD, "Saving...", async () => {
+    if (!discord.value.trim()) { toast("Paste a webhook link first.", true); return; }
+    try { await api("POST", "/api/settings", { discord_webhook: discord.value.trim() }); discord.value = ""; toast("Saved."); route(); } catch (e) { toast(e.message, true); }
+  }) }, "Save");
+  const clear = st.discord ? h("button", { onclick: async () => { await api("POST", "/api/settings", { discord_webhook: "" }); toast("Discord alerts off."); route(); } }, "Remove") : null;
+  return h("details", { class: "card" }, h("summary", {}, h("h2", { class: "inline-h" }, "Discord alerts"), h("span", { class: "muted small" }, st.discord ? " On" : " Optional")),
+    h("p", { class: "muted small mt10" }, "Sends the same alerts to a Discord channel. In Discord: Server settings > Integrations > Webhooks > New Webhook > Copy Webhook URL."),
+    h("div", { class: "row" }, field("Webhook link", discord)), h("div", { class: "actions" }, saveD, clear));
+}
+
+// ---------- settings: updates ----------
+
+function updatesCard() {
+  const card = h("div", { class: "card" });
+  const paint = (up) => {
+    if (!up) { render(card, h("h2", {}, "Updates"), h("p", { class: "muted small" }, "Updates are available when pricewatch runs as the NAS app.")); return; }
+    const short = (r) => (r || "").slice(0, 7);
+    let status;
+    if (up.installing) status = h("div", { class: "box good small" }, "Updating now. The page comes back on its own in about a minute.");
+    else if (up.available) status = h("div", { class: "box good small" }, h("b", {}, "A new version is ready"), up.latest_created ? " (built " + when(up.latest_created) + ")." : ".",
+      up.changes.length ? h("div", { class: "mt8" }, "What changed:", h("ul", { class: "reason-list" }, up.changes.map((c) => h("li", {}, c)))) : null);
+    else if (up.error) status = h("div", { class: "box warn small" }, up.error);
+    else if (!up.current) status = h("p", { class: "small" }, "This copy runs from source code, not the published app, so it does not update itself.");
+    else status = h("p", { class: "small" }, up.checked_at ? "You have the newest version. Checked " + ago(up.checked_at) + "." : "Checks for a new version every 6 hours.");
+    const check = h("button", { onclick: () => busy(check, "Checking...", async () => {
+      try { const r = await api("POST", "/api/update/check"); paint(r); if (!r.available && !r.error) toast("You have the newest version."); } catch (e) { toast(e.message, true); }
+    }) }, "Check now");
+    const install = up.available && up.can_install && !up.installing ? h("button", { class: "primary", onclick: (e) => installUpdate(e.target) }, "Update now") : null;
+    const auto = h("label", { class: "inline" }, h("input", { type: "checkbox", checked: up.auto, disabled: !up.can_install, onchange: async (e) => {
+      try { await api("POST", "/api/settings", { auto_update: e.target.checked }); toast(e.target.checked ? "pricewatch installs new versions on its own, between scans." : "Updates wait for you to click Update now."); refreshState(); }
+      catch (x) { toast(x.message, true); }
+    } }), "Install new versions on their own, between scans");
+    const manual = !up.can_install && up.current ? h("div", { class: "box small mt12" },
+      h("b", {}, "The Update button needs one change."), " ", up.why_not ? "Right now " + up.why_not + ". " : "",
+      "Reinstall with the newest compose file from the README (ZimaOS section), which adds it. Or update by hand over SSH:",
+      h("div", { class: "topic-line" }, h("code", { class: "cmd" }, up.ssh_command), copyButton(up.ssh_command))) : null;
+    const last = up.last_result ? h("p", { class: "small muted mt10" }, "Last update " + ago(up.last_result.ts) + ": " + up.last_result.message + ".") : null;
+    render(card, h("h2", {}, "Updates"),
+      h("p", { class: "muted small" }, "Version " + (STATE ? STATE.version : "") + (up.current ? ", build " + short(up.current) : "") + ". Your items, history and settings stay through every update."),
+      status, h("div", { class: "actions mt12" }, install, check), h("div", { class: "mt12" }, auto), manual, last);
+  };
+  paint(STATE && STATE.update);
+  return card;
 }
 
 function showLogin() {

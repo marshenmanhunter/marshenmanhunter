@@ -67,7 +67,8 @@ class TeeLog(io.TextIOBase):
         with self.lock:
             if self.stream is not None:
                 self.stream.flush()
-            self.fh.flush()
+            if not self.fh.closed:
+                self.fh.flush()
 
     def rotate_if_needed(self) -> None:
         try:
@@ -128,6 +129,10 @@ class Service:
         self.started = time.time()
         self.extra_calls: dict[str, int] = {}  # test searches, by UTC date
         self.last_scanned: dict[str, float] = {}  # item key -> time.time() of its last scan
+        self.updater = None  # set by serve()
+        self._problem_since: float | None = None
+        self._alerted_problem: str | None = None
+        self._alerted_at = 0.0
         self._seeded = False
 
     # --- messages -------------------------------------------------------------
@@ -171,6 +176,33 @@ class Service:
                     pass
         finally:
             store.close()
+
+    def problem_alert(self) -> None:
+        """Phone alert when scanning breaks for a while, and again when it works again."""
+        p, now = self.problem, time.time()
+        if not p or p.startswith("waiting for eBay keys"):  # not set up yet is not "broken"
+            self._problem_since = None
+            if self._alerted_problem and not p:
+                self._send_problem("pricewatch is back to normal", "Scanning works again.", ["white_check_mark"])
+                self._alerted_problem = None
+            return
+        if self._problem_since is None:
+            self._problem_since = now
+        grace = 1800 if ("could not reach" in p or "failing" in p) else 0  # ride out short eBay hiccups
+        if now - self._problem_since < grace:
+            return
+        if p != self._alerted_problem or now - self._alerted_at > 12 * 3600:
+            self._send_problem("pricewatch needs attention",
+                               f"{p}. Scanning is paused until this is fixed. Open the pricewatch page for details.",
+                               ["warning"])
+            self._alerted_problem, self._alerted_at = p, now
+
+    def _send_problem(self, title: str, body: str, tags: list[str]) -> None:
+        cfg = self.cfg
+        if self.no_notify or not cfg or not cfg.notify_problems or not (cfg.ntfy_topic or cfg.discord_webhook):
+            return
+        for err in notify.send_message(cfg, title, body, tags, 4):
+            print(f"notify error: {err}")
 
     def add_calls(self, n: int) -> None:
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -283,6 +315,7 @@ class Service:
 
         self.phase = "scanning"
         store = Store(cfg.database)
+        failed, last_err = 0, ""
         try:
             for item in todo:
                 if self.stopping:
@@ -296,6 +329,7 @@ class Service:
                 except (EbayError, OSError) as exc:
                     print(f"== {item.name} ==\nerror: {exc}\n")
                     store.record_error(item.key, now, str(exc), client.calls - before)
+                    failed, last_err = failed + 1, str(exc)
                     continue
                 print(format_scan(rep, cfg.currency))
                 if rep.new_alerts and not self.no_notify:
@@ -306,6 +340,8 @@ class Service:
             store.close()
             self.current_item = None
             self.phase = "idle"
+        if todo and failed == len(todo):
+            self.problem = f"scans are failing: {last_err}"
         wait = self.seconds_to_next(cfg)
         names = "every item" if len(todo) == len([i for i in cfg.items if i.enabled]) else ", ".join(i.name for i in todo)
         print(f"[{_stamp()}] scan done: {names}. eBay API calls: {client.calls}. Next scan in {max(1, round(wait / 60))} min.\n")
@@ -381,6 +417,7 @@ class Service:
                 delay = AUTH_RETRY_SECONDS
             self.next_full_at = time.time() + delay
             self.phase = "idle" if self.setup_ok else "waiting for setup"
+            self.problem_alert()
             self.wait_until(self.next_full_at)
         print(f"[{_stamp()}] stopped.")
         return 0
@@ -403,6 +440,10 @@ def serve(data_dir: str, every_minutes: int, no_notify: bool = False,
             print(f"[{_stamp()}] web page could not start on port {port}: {exc}. "
                   "Another app is probably using that port. Set PRICEWATCH_WEB_PORT to a free one. "
                   "Scanning continues without the web page.")
+
+    from . import updater
+
+    svc.updater = updater.start(svc)
 
     def _stop(signum, frame):  # PID 1 in a container ignores SIGTERM unless handled
         svc.stopping = True

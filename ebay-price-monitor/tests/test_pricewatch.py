@@ -870,3 +870,181 @@ class PerItemScheduleTest(unittest.TestCase):
             finally:
                 service.EbayClient = orig
                 del service.print
+
+
+class UpdaterTest(unittest.TestCase):
+    def test_split_ref(self):
+        from pricewatch.updater import UpdateError, split_ref
+
+        self.assertEqual(split_ref("ghcr.io/marshenmanhunter/pricewatch:latest"), ("ghcr.io", "marshenmanhunter/pricewatch", "latest"))
+        self.assertEqual(split_ref("ghcr.io/a/b"), ("ghcr.io", "a/b", "latest"))
+        self.assertEqual(split_ref("localhost:5000/b:2"), ("localhost:5000", "b", "2"))
+        self.assertEqual(split_ref("nginx"), ("registry-1.docker.io", "library/nginx", "latest"))
+        with self.assertRaises(UpdateError):
+            split_ref("ghcr.io/a/b@sha256:abc")
+
+    def test_clone_keeps_your_settings_and_drops_the_old_images(self):
+        from pricewatch.updater import clone_spec
+
+        cid = "c" * 64
+        old = {
+            "Id": cid, "Name": "/pricewatch",
+            "Config": {"Hostname": cid[:12], "Image": "ghcr.io/x/pricewatch:latest",
+                       "Env": ["TZ=UTC", "PRICEWATCH_EVERY=30", "PATH=/usr/bin", "PRICEWATCH_REVISION=old"],
+                       "Labels": {"com.docker.compose.project": "pricewatch", "org.opencontainers.image.revision": "old",
+                                  "io.casaos.thing": "1"},
+                       "Cmd": ["python", "-m", "pricewatch", "serve"], "ExposedPorts": {"8399/tcp": {}}},
+            "HostConfig": {"Binds": ["/DATA/AppData/pricewatch:/data"], "PortBindings": {"8399/tcp": [{"HostPort": "8399"}]},
+                           "RestartPolicy": {"Name": "unless-stopped"}, "NetworkMode": "pricewatch_default"},
+            "Mounts": [{"Type": "bind", "Source": "/DATA/AppData/pricewatch", "Destination": "/data"},
+                       {"Type": "volume", "Name": "anon123", "Destination": "/cache", "RW": True}],
+            "NetworkSettings": {"Networks": {
+                "pricewatch_default": {"Aliases": ["pricewatch", cid[:12]], "NetworkID": "n1", "IPAddress": "172.18.0.2"},
+                "other": {"Aliases": None}}},
+        }
+        image = {"Config": {"Env": ["PATH=/usr/bin", "PRICEWATCH_EVERY=60"], "Labels": {"org.opencontainers.image.title": "pricewatch"},
+                            "Cmd": ["python", "-m", "pricewatch", "serve"], "ExposedPorts": {"8399/tcp": {}}}}
+        spec, extra = clone_spec(old, image, "ghcr.io/x/pricewatch:latest")
+        self.assertNotIn("Hostname", spec)
+        self.assertEqual(spec["Env"], ["TZ=UTC", "PRICEWATCH_EVERY=30"])  # yours kept, image defaults and build number dropped
+        self.assertEqual(spec["Labels"], {"com.docker.compose.project": "pricewatch", "io.casaos.thing": "1"})
+        self.assertNotIn("Cmd", spec)
+        self.assertEqual(spec["ExposedPorts"], {})
+        self.assertEqual(spec["HostConfig"]["PortBindings"], {"8399/tcp": [{"HostPort": "8399"}]})
+        self.assertIn("anon123:/cache", spec["HostConfig"]["Binds"])  # anonymous volume carried over
+        self.assertEqual(spec["NetworkingConfig"]["EndpointsConfig"], {"pricewatch_default": {"Aliases": ["pricewatch"]}})
+        self.assertEqual(list(extra), ["other"])
+
+    def test_latest_info_reads_the_registry(self):
+        import json as _json
+
+        from pricewatch import updater
+
+        class R:
+            def __init__(self, data, headers=None):
+                self.data, self.headers, self.status_code = data, headers or {}, 200
+
+            def json(self):
+                return self.data
+
+            def raise_for_status(self):
+                pass
+
+        class S:
+            def get(self, url, params=None, headers=None, timeout=None):
+                if url.endswith("/token"):
+                    return R({"token": "t"})
+                if url.endswith("/manifests/latest"):
+                    return R({"manifests": [{"digest": "sha256:arm", "platform": {"os": "linux", "architecture": "arm64"}},
+                                            {"digest": "sha256:amd", "platform": {"os": "linux", "architecture": "amd64"}},
+                                            {"digest": "sha256:att", "platform": {"os": "unknown", "architecture": "unknown"}}]},
+                             {"Docker-Content-Digest": "sha256:index"})
+                if "/manifests/sha256:" in url:
+                    return R({"config": {"digest": "sha256:cfg"}})
+                if url.endswith("/blobs/sha256:cfg"):
+                    return R({"config": {"Labels": {updater.REV_LABEL: "abc123", "org.opencontainers.image.source": "https://github.com/a/b"}}})
+                raise AssertionError(url)
+
+        info = updater.latest_info("ghcr.io/a/pricewatch:latest", session=S())
+        self.assertEqual((info["revision"], info["digest"], info["source"]), ("abc123", "sha256:index", "https://github.com/a/b"))
+        self.assertEqual(_json.loads(_json.dumps(info))["revision"], "abc123")
+
+    def test_status_without_docker_explains_and_offers_ssh(self):
+        from types import SimpleNamespace
+
+        from pricewatch import updater
+
+        with tempfile.TemporaryDirectory() as tmp:
+            from pathlib import Path
+
+            svc = SimpleNamespace(data_dir=Path(tmp), cfg=None, stopping=True, phase="idle")
+            old_env = os.environ.get("PRICEWATCH_REVISION")
+            os.environ["PRICEWATCH_REVISION"] = "aaa"
+            orig_sock = updater.SOCKET
+            updater.SOCKET = os.path.join(tmp, "no.sock")
+            try:
+                u = updater.Updater(svc)
+                u.info = {"revision": "bbb"}
+                st = u.status()
+                self.assertTrue(st["available"])
+                self.assertFalse(st["can_install"])
+                self.assertIn("docker.sock", st["why_not"])
+                self.assertIn("docker compose pull", st["ssh_command"])
+                with self.assertRaises(updater.UpdateError):
+                    u.install()
+                self.assertFalse(u.installing)
+                u.info = {"revision": "aaa"}
+                self.assertFalse(u.status()["available"])
+            finally:
+                updater.SOCKET = orig_sock
+                if old_env is None:
+                    del os.environ["PRICEWATCH_REVISION"]
+                else:
+                    os.environ["PRICEWATCH_REVISION"] = old_env
+
+
+class AlertSetupTest(unittest.TestCase):
+    def test_problem_alerts_once_and_on_recovery(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from pricewatch import notify, service
+
+        sent = []
+        orig = notify.send_message
+        notify.send_message = lambda cfg, title, body, *a, **k: sent.append(title) or []
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                svc = service.Service(Path(tmp), 60)
+                svc.cfg = SimpleNamespace(notify_problems=True, ntfy_topic="t", discord_webhook=None)
+                svc.problem = "waiting for eBay keys"
+                svc.problem_alert()
+                self.assertEqual(sent, [])  # not set up yet is not broken
+                svc.problem = "eBay rejected your keys (invalid_client)"
+                svc.problem_alert()
+                svc.problem_alert()
+                self.assertEqual(sent, ["pricewatch needs attention"])  # once, not every scan
+                svc.problem = "could not reach eBay: timeout"
+                svc.problem_alert()
+                self.assertEqual(len(sent), 1)  # short hiccups wait 30 minutes
+                svc.problem = None
+                svc.problem_alert()
+                self.assertEqual(sent[-1], "pricewatch is back to normal")
+                svc.cfg.notify_problems = False
+                svc.problem = "eBay rejected your keys (invalid_client)"
+                svc.problem_alert()
+                self.assertEqual(len(sent), 2)
+        finally:
+            notify.send_message = orig
+
+    def test_ntfy_links_and_qr(self):
+        from pricewatch.web import App
+
+        cfg = AppConfig(items=[], ntfy_topic="pricewatch-abc", ntfy_server="https://ntfy.sh")
+        self.assertEqual(App.ntfy_links(cfg), ("ntfy://ntfy.sh/pricewatch-abc?display=pricewatch", "https://ntfy.sh/pricewatch-abc"))
+        cfg = AppConfig(items=[], ntfy_topic="x", ntfy_server="http://nas.local:8080")
+        self.assertIn("secure=false", App.ntfy_links(cfg)[0])
+        self.assertEqual(App.ntfy_links(AppConfig(items=[])), ("", ""))
+
+
+class WebAlertsAndUpdatesTest(WebApiTest):
+    def test_alert_setup_flow(self):
+        self.assertEqual(self.call("POST", "/api/settings", {"ntfy_topic": "has spaces"})[0], 400)
+        self.assertEqual(self.call("GET", "/api/ntfy-qr.svg")[0], 404)
+        self.call("POST", "/api/settings", {"ntfy_topic": "pricewatch-k3j9x2abcd", "notify_problems": False})
+        code, st = self.call("GET", "/api/settings")
+        self.assertEqual(st["ntfy_app_link"], "ntfy://ntfy.sh/pricewatch-k3j9x2abcd?display=pricewatch")
+        self.assertFalse(st["notify_problems"])
+        code, svg = self.call("GET", "/api/ntfy-qr.svg")
+        self.assertEqual(code, 200)
+        self.assertIn(b"<svg", svg)
+        self.call("POST", "/api/settings", {"ntfy_server": "https://push.example.com/"})
+        self.assertEqual(self.call("GET", "/api/settings")[1]["ntfy_server"], "https://push.example.com")
+        self.assertEqual(self.call("POST", "/api/settings", {"ntfy_server": "push.example.com"})[0], 400)
+        self.call("POST", "/api/settings", {"auto_update": True})
+        self.assertTrue(load_config(self.svc.config_path).auto_update)
+
+    def test_update_endpoints_without_updater(self):
+        self.assertEqual(self.call("POST", "/api/update/check")[0], 400)
+        code, st = self.call("GET", "/api/state")
+        self.assertIsNone(st["update"])
