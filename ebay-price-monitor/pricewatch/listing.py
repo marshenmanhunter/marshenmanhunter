@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 FOR_PARTS_CONDITION_ID = 7000
+SIZE_WORD = re.compile(r"^\d+(\.\d+)?\s*[a-z]{0,4}$")  # 512, 1tb, 256 gb, 6.5in
 
 
 @dataclass
@@ -25,6 +26,11 @@ class Listing:
     seller_pct: float | None = None
     is_variation_group: bool = False
     image_url: str | None = None
+    variant_id: str | None = None  # the option this price comes from, for multi-option listings
+    variant_label: str | None = None  # e.g. "Storage: 512GB, Color: White"
+    variant_aspects: str | None = None  # all details of the chosen option ("Brand: Valve, Storage: 512GB, ...")
+    variant_options: str | None = None  # all details of every option, so filters know which words name options
+    group_note: str | None = None  # why a multi-option listing could not be priced
 
 
 def _money(obj: Any) -> float | None:
@@ -88,6 +94,13 @@ def normalize(raw: dict[str, Any], include_shipping: bool = True) -> Listing | N
     )
 
 
+def reason_key(reason: str) -> str:
+    """Group reasons for counting: 'no option matches your filters (options: ...)' counts as one kind."""
+    if reason.startswith("multi-option listing, option lookup failed"):
+        return "multi-option listing, option lookup failed"
+    return reason.split(" (options:", 1)[0]
+
+
 def _clean(text: str) -> str:
     return text.lower().replace("'", "").replace("’", "")
 
@@ -114,20 +127,36 @@ class ListingFilter:
         self.min_price = min_price
         self.max_price = max_price
 
-    def reject_reason(self, listing: Listing) -> str | None:
+    def reject_reason(self, listing: Listing, option_label: str | None = None, all_options: str | None = None) -> str | None:
+        """For one option of a multi-option listing, pass its label and every option's labels. A
+        required or excluded word that names an option (say "512" or "1TB") is then checked against
+        that option alone, since the listing title often names every option."""
         if listing.currency and self.currency and listing.currency != self.currency:
             return f"currency {listing.currency}"
         if listing.condition_id == FOR_PARTS_CONDITION_ID:
             return "condition: for parts"
         if listing.is_variation_group:
-            return "multi-variation listing (shown price is the cheapest variant)"
+            return listing.group_note or "multi-option listing (shown price is the cheapest option)"
         title = _clean(listing.title)
+        all_options = all_options if all_options is not None else listing.variant_options
+        option_label = option_label if option_label is not None else listing.variant_aspects
+        options = _clean(all_options) if all_options else ""
+        own = _clean(option_label or "")
+        numeric_options = bool(options) and any(
+            re.search(r"\d", part.split(":", 1)[-1]) for part in re.split(r"[|,]", options))
         for word in self.require:
-            if word not in title:
-                return f"missing '{word}'"
+            # A word that names an option ("512" when options are 64GB/512GB/1TB) must be in this
+            # option. So must a size or number when the options differ by numbers, even if no option
+            # has it: the title often lists options that are sold out or gone.
+            names_option = word in options or (numeric_options and SIZE_WORD.match(word) is not None)
+            target = own if options and names_option else title
+            if word not in target:
+                return f"option is not '{word}'" if target is own else f"missing '{word}'"
         for word, rx in self.exclude:
-            if rx.search(title):
-                return f"title has '{word}'"
+            names_option = bool(rx.search(options)) or (numeric_options and SIZE_WORD.match(_clean(word)) is not None)
+            target = own if options and names_option else title
+            if rx.search(target):
+                return f"option is '{word}'" if target is own else f"title has '{word}'"
         if self.min_price is not None and listing.total < self.min_price:
             return f"below min_price {self.min_price}"
         if self.max_price is not None and listing.total > self.max_price:

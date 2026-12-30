@@ -144,6 +144,11 @@ class EbayClient:
             raise EbayError(f"{what} failed ({resp.status_code}): {resp.text[:300]}")
         raise EbayError(f"{what} failed after retries")
 
+    def variations(self, group_id: str) -> list[dict[str, Any]]:
+        """Every option of a multi-option listing, each with its own price, stock and aspects. 1 API call."""
+        data = self._get(self.items_url + "get_items_by_item_group", {"item_group_id": group_id}, "option lookup")
+        return data.get("items") or []
+
     def availability(self, item_ids: list[str]) -> dict[str, dict[str, Any]]:
         """Stock for listings, 20 per API call: {item_id: {"status", "qty", "ended"}}.
 

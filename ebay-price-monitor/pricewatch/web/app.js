@@ -582,7 +582,7 @@ function tabContent(tab, d, key, last) {
   if (tab === "excluded") {
     if (!d.excluded.length) return empty("Nothing was filtered out in the last scan.");
     const counts = {};
-    d.excluded.forEach((l) => { counts[l.exclude_reason] = (counts[l.exclude_reason] || 0) + 1; });
+    d.excluded.forEach((l) => { const k = (l.exclude_reason || "").split(" (options:")[0].replace(/^(multi-option listing, option lookup failed).*/, "$1"); counts[k] = (counts[k] || 0) + 1; });
     return [h("p", { class: "muted small" }, "What your filters removed in the last scan. If a real match shows up here, loosen the filter that caught it."),
       h("div", { class: "chips mb8" }, Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([r, n]) => h("span", { class: "chip" }, r + " \u00d7" + n))),
       ...d.excluded.map((l) => listingRow(l, [h("span", { class: "badge warn" }, l.exclude_reason)]))];
@@ -660,6 +660,7 @@ async function pageForm(app, key) {
   chk("use_builtin_excludes", form.use_builtin_excludes !== false);
   chk("notify_suspicious", !!form.notify_suspicious);
   chk("check_stock", form.check_stock !== false);
+  chk("check_variations", form.check_variations !== false);
   const radio = (val, title, text) => h("label", { class: "radio-card" },
     h("input", { type: "radio", name: "baseline", value: val, checked: (form.baseline || "auto") === val }), h("span", {}, h("b", {}, title), h("span", { class: "hint" }, text)));
 
@@ -686,6 +687,7 @@ async function pageForm(app, key) {
       include_shipping: f.include_shipping.checked, use_builtin_excludes: f.use_builtin_excludes.checked,
       notify_suspicious: f.notify_suspicious.checked,
       check_stock: f.check_stock.checked,
+      check_variations: f.check_variations.checked,
     };
   }
 
@@ -725,6 +727,8 @@ async function pageForm(app, key) {
     h("div", { class: "field" }, h("label", { class: "inline" }, f.notify_suspicious, "Also push \u201ccheck carefully\u201d listings (new sellers, too good to be true, auctions)")),
     h("div", { class: "field" }, h("label", { class: "inline" }, f.check_stock, "Skip sold-out listings"),
       h("div", { class: "hint" }, "eBay search sometimes shows listings that are out of stock. pricewatch checks the stock of every possible deal before alerting, at 1 API call per 20 deals.")),
+    h("div", { class: "field" }, h("label", { class: "inline" }, f.check_variations, "Price multi-option listings by the option you want"),
+      h("div", { class: "hint" }, "A listing with several options (storage, color, size) shows its cheapest option's price. pricewatch looks up the options and uses the cheapest in-stock one that passes your required and excluded words. 1 API call per such listing, reused for 6 hours.")),
     h("details", { class: "adv" }, h("summary", {}, "Advanced"),
       h("div", { class: "row" }, field("Pages to fetch", f.max_pages, "200 listings per page, 1 API call each. Raise it when a scan says only part was fetched."), field("eBay category ID", f.category_id, "From an eBay category page URL.")),
       h("div", { class: "row" }, field("Item location country", f.item_location_country), field("Minimum listings for stats", f.min_sample)),
@@ -755,6 +759,9 @@ function renderPreview(box, r) {
     ". Sold tracking needs every listing. Set Pages to fetch to " + r.pages_needed + " (Advanced), or narrow the search."));
   if (sm === null) kids.push(h("div", { class: "box warn small" }, "Fewer than " + r.min_sample + " clean listings. Stats need more. Loosen the filters or broaden the search."));
   kids.push(h("p", { class: "small muted" }, "This test used " + r.calls + (r.calls === 1 ? " API call." : " API calls.") + " Scanning this item costs about " + r.calls_per_day.toLocaleString() + " calls a day at this schedule."));
+  if (r.option_groups) kids.push(h("p", { class: "small" }, r.option_groups + (r.option_groups === 1 ? " listing has" : " listings have") +
+    " several options (storage, color, size). " + r.priced_by_option + " of them " + (r.priced_by_option === 1 ? "has" : "have") +
+    " an option that matches your filters, priced at that option. Their titles show the option in [brackets]."));
   if (r.reasons.length) kids.push(h("h3", {}, "Filtered out"), h("ul", { class: "reason-list" }, r.reasons.map(([k, n]) => h("li", {}, k + " \u00d7" + n))));
   if (r.cheapest.length) kids.push(h("h3", { class: "mt14" }, "Cheapest clean listings"), ...r.cheapest.map((l) => listingRow(l)));
   if (r.excluded_examples.length) kids.push(h("details", { class: "mt12" }, h("summary", {}, "Examples of filtered-out listings"),

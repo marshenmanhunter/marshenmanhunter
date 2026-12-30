@@ -9,8 +9,9 @@ from typing import Protocol
 
 from .config import ItemConfig
 from .ebay import SearchResult
-from .listing import Listing, ListingFilter, normalize
+from .listing import Listing, ListingFilter, normalize, reason_key
 from .stats import Summary, robust_z, summarize
+from . import variations
 from .store import GONE_SEARCH_CHANGED, Store
 
 
@@ -58,6 +59,8 @@ class ItemReport:
     duration_s: float = 0.0
     run_id: int | None = None
     unbuyable: int = 0  # cheap listings skipped because they are sold out or ended
+    option_lookups: int = 0  # multi-option listings looked up on eBay this scan
+    priced_by_option: int = 0  # multi-option listings priced by the option you want
     warnings: list[str] = field(default_factory=list)
 
 
@@ -106,9 +109,11 @@ def classify(listing: Listing, base: Summary, label: str, item: ItemConfig) -> C
 def _drop_unbuyable(rep: "ItemReport", source, store: Store, item: ItemConfig, now: datetime) -> None:
     """Search can return sold-out listings. Check stock on deal candidates and move the ones you
     cannot buy to the filtered list, so they never alert and never count as sales."""
-    ids = [c.listing.item_id for c in rep.candidates[:STOCK_CHECK_MAX]]
+    lookup = {c.listing.variant_id or c.listing.item_id: c.listing.item_id for c in rep.candidates[:STOCK_CHECK_MAX]}
+    ids = list(lookup.values())
     try:
-        stock = source.availability(ids)
+        found = source.availability(list(lookup))
+        stock = {lookup.get(k, k): v for k, v in found.items()}  # a chosen option's stock counts for its listing
     except Exception as exc:  # a failed check must never block a real deal alert
         rep.warnings.append(f"stock check failed, deals were not checked for stock: {exc}")
         return
@@ -149,13 +154,18 @@ def run_item(
 
     main_ids = {raw.get("itemId") for raw in result.main}
     seen: dict[str, Listing] = {}
+    raws: dict[str, dict] = {}
     for raw in result.main + result.extra:
         listing = normalize(raw, include_shipping=item.include_shipping)
         if listing and listing.item_id not in seen:
             seen[listing.item_id] = listing
+            raws[listing.item_id] = raw
     rep.fetched = len(seen)
 
     flt = ListingFilter(item.require_words, item.all_excludes(), currency, item.min_price, item.max_price)
+    if item.check_variations and hasattr(source, "variations"):
+        rep.option_lookups = variations.resolve(seen, raws, flt, source, store, now, item.include_shipping)
+        rep.priced_by_option = sum(1 for l in seen.values() if l.variant_id)
     for listing in seen.values():
         reason = flt.reject_reason(listing)
         if reason:
@@ -224,7 +234,7 @@ def run_item(
     s = rep.sold
     reasons: dict[str, int] = {}
     for _, r in rep.excluded:
-        reasons[r] = reasons.get(r, 0) + 1
+        reasons[reason_key(r)] = reasons.get(reason_key(r), 0) + 1
     rep.run_id = store.record_run(
         item.key, now, result.total, len(sample), result.complete, rep.asking,
         fetched=rep.fetched, kept=len(rep.kept), excluded=len(rep.excluded), gone_now=rep.gone_now,

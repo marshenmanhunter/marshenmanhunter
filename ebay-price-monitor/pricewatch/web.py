@@ -33,10 +33,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote_plus, urlparse
 
-from . import __version__, configedit, notify
+from . import __version__, configedit, notify, variations
 from .config import MARKETPLACE_CURRENCY, AppConfig, build_item, credential_problems, load_config, mask, slugify
 from .ebay import EbayAuthError, EbayClient, EbayError
-from .listing import ListingFilter, normalize
+from .listing import ListingFilter, normalize, reason_key
 from .stats import daily_medians, pct_change, summarize
 from .store import Store
 
@@ -590,6 +590,13 @@ class App:
             return {"ok": False, "message": "; ".join(errors)}
         return {"ok": True, "message": "Test alert sent. Check your phone."}
 
+    def _calls_per_day(self, item, pages_needed: int, complete: bool, groups: int) -> int:
+        scans = 86400 / self.svc.item_interval(item)
+        search = (min(pages_needed, item.max_pages) + (0 if complete else 1)) * scans
+        # each multi-option listing is looked up again after CACHE_HOURS, or sooner if its price moves
+        options = groups * min(scans, 24 / variations.CACHE_HOURS) if item.check_variations else 0
+        return round(search + options)
+
     def test_search(self, body: dict) -> dict:
         cfg = self.cfg()
         if not (cfg.client_id and cfg.client_secret):
@@ -609,12 +616,23 @@ class App:
         finally:
             self.svc.add_calls(client.calls)
         main_ids = {raw.get("itemId") for raw in result.main}
-        seen = {}
+        seen, raws = {}, {}
         for raw in result.main + result.extra:
             l = normalize(raw, include_shipping=item.include_shipping)
             if l and l.item_id not in seen:
                 seen[l.item_id] = l
+                raws[l.item_id] = raw
         flt = ListingFilter(item.require_words, item.all_excludes(), cfg.currency, item.min_price, item.max_price)
+        groups = sum(1 for l in seen.values() if l.is_variation_group)
+        if item.check_variations and groups:
+            store = self.store(cfg)
+            before = client.calls
+            try:  # same lookups (and cache) as a scan, capped so a preview stays cheap
+                variations.resolve(seen, raws, flt, client, store, datetime.now(timezone.utc), item.include_shipping,
+                                   max_lookups=15)
+            finally:
+                store.close()
+                self.svc.add_calls(client.calls - before)
         kept, excluded = [], []
         for l in seen.values():
             r = flt.reject_reason(l)
@@ -623,11 +641,12 @@ class App:
         s = summarize([l.total for l in sample])
         reasons: dict[str, int] = {}
         for _, r in excluded:
-            reasons[r] = reasons.get(r, 0) + 1
+            reasons[reason_key(r)] = reasons.get(reason_key(r), 0) + 1
         pages_needed = max(1, math.ceil(result.total / 200))
 
         def li(l, reason=None):
-            d = {"title": l.title, "total": l.total, "url": l.url, "image_url": l.image_url, "condition": l.condition}
+            d = {"title": l.title, "total": l.total, "url": l.url, "image_url": l.image_url, "condition": l.condition,
+                 "option": l.variant_label}
             if reason:
                 d["reason"] = reason
             return d
@@ -644,9 +663,11 @@ class App:
             "cheapest": [li(l) for l in sorted(kept, key=lambda l: l.total)[:12]],
             "excluded_examples": [li(l, r) for l, r in sorted(excluded, key=lambda x: x[0].total)[:15]],
             "calls": client.calls,
+            "option_groups": groups,
+            "priced_by_option": sum(1 for l in kept if l.variant_id),
             "pages_needed": min(pages_needed, 50),
             "max_pages": item.max_pages,
-            "calls_per_day": round((min(pages_needed, item.max_pages) + (0 if result.complete else 1)) * 86400 / self.svc.item_interval(item)),
+            "calls_per_day": self._calls_per_day(item, pages_needed, result.complete, groups),
             "min_sample": item.min_sample,
             "currency": cfg.currency,
         }

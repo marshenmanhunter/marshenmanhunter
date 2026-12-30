@@ -98,6 +98,7 @@ class ItemConfig:
     sold_min_sample: int = 8
     notify_suspicious: bool = False
     check_stock: bool = True  # look up stock of deal candidates and skip sold-out ones (1 API call per 20)
+    check_variations: bool = True  # price multi-option listings by the matching option (1 API call each, cached)
 
     @property
     def key(self) -> str:

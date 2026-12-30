@@ -579,6 +579,8 @@ Anything failing the seller or "too cheap" rules becomes **check carefully**. It
 
 
 **Sold-out listings.** eBay search sometimes returns listings that are out of stock. Before alerting, pricewatch looks up the stock of every possible deal (1 API call per 20 deals, at most 2 per scan). Sold-out and ended listings move to the item's Filtered out tab, never alert, and never count as sales. A deal with little stock gets an "only 1 left" note. If the lookup fails, alerts still go out and the scan says the stock check failed. Turn it off per item under Edit > "Skip sold-out listings".
+
+**Listings with options.** A listing that sells several options (64GB, 512GB, 1TB, or colors) shows its cheapest option's price in search, so it used to be filtered out. Now pricewatch looks up the options (1 API call per listing, reused for 6 hours or until its price changes) and prices the listing at the cheapest in-stock option that passes your required and excluded words. Its title gets the option in brackets, like `[Storage: 512GB]`. Sizes and numbers in your words ("512", "1TB") must match the option itself, because titles often list every option. If no option fits, the listing stays in Filtered out with its options listed. Turn it off per item under Edit > "Price multi-option listings by the option you want".
 ## Tuning
 
 - **No alerts ever:** check for "learning" or "only N were fetched" warnings in `run` output. Narrow the query, add `min_price`/`max_price`, or raise `max_pages`.
@@ -602,6 +604,7 @@ pricewatch/
   service.py   long-running NAS/server mode (serve)
   web.py       the web page's server and API
   updater.py   the Update button: checks GitHub for new versions and swaps the container
+  variations.py  prices multi-option listings by the option you watch
   configedit.py  saves changes from the web page
   web/         the web page itself (HTML, CSS, JavaScript, no outside libraries)
 scheduling/

@@ -29,7 +29,7 @@ LOCK = threading.RLock()
 LIST_FIELDS = {"buying_options", "condition_ids", "require_words", "exclude_words"}
 FLOAT_FIELDS = {"min_price", "max_price", "deal_pct", "deal_min_z", "suspicious_pct", "min_seller_pct"}
 INT_FIELDS = {"max_pages", "min_sample", "min_seller_score", "sold_window_days", "sold_min_sample", "scan_every_minutes"}
-BOOL_FIELDS = {"enabled", "use_builtin_excludes", "include_shipping", "notify_suspicious", "check_stock"}
+BOOL_FIELDS = {"enabled", "use_builtin_excludes", "include_shipping", "notify_suspicious", "check_stock", "check_variations"}
 LABELS = {
     "query": "search", "min_price": "lowest price", "max_price": "highest price", "max_pages": "pages to fetch",
     "deal_pct": "deal threshold", "deal_min_z": "deal strength", "suspicious_pct": "too-good-to-be-true threshold",

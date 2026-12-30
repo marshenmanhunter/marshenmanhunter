@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Iterable
 
 from .listing import Listing
@@ -118,6 +118,13 @@ CREATE TABLE IF NOT EXISTS watch_items (
     settings TEXT NOT NULL,
     created TEXT NOT NULL,
     updated TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS variation_cache (
+    group_id TEXT PRIMARY KEY,
+    ts TEXT NOT NULL,
+    shown_total REAL,
+    variants TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS item_meta (
@@ -357,6 +364,25 @@ class Store:
         )
         self.conn.commit()
         return len(hit)
+
+    def variation_cache_get(self, group_id: str) -> dict | None:
+        r = self.conn.execute("SELECT ts, shown_total, variants FROM variation_cache WHERE group_id=?", (group_id,)).fetchone()
+        if not r:
+            return None
+        try:
+            return {"ts": datetime.fromisoformat(r["ts"]), "shown_total": r["shown_total"], "variants": json.loads(r["variants"])}
+        except (TypeError, ValueError):
+            return None
+
+    def variation_cache_put(self, group_id: str, ts: datetime, shown_total: float, variants: list) -> None:
+        from .variations import dumps
+
+        self.conn.execute(
+            "INSERT INTO variation_cache (group_id, ts, shown_total, variants) VALUES (?,?,?,?) "
+            "ON CONFLICT(group_id) DO UPDATE SET ts=excluded.ts, shown_total=excluded.shown_total, variants=excluded.variants",
+            (group_id, _iso(ts), shown_total, dumps(variants)))
+        self.conn.execute("DELETE FROM variation_cache WHERE ts < ?", (_iso(ts - timedelta(days=3)),))
+        self.conn.commit()
 
     def record_candidates(self, run_id: int, item_key: str, cands: list, alerted_ids: set[str]) -> None:
         self.conn.executemany(

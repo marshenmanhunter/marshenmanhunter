@@ -1146,3 +1146,152 @@ class StockCheckTest(unittest.TestCase):
         rep = run_item(item, src, self.store, T0, "USD")
         self.assertEqual(src.checked, [])
         self.assertEqual(len(rep.new_alerts), 3)
+
+
+def variant(vid, price, storage, color="White", stock="IN_STOCK", qty=3, ship=0.0):
+    return {"itemId": f"v1|777|{vid}", "title": "Steam Deck OLED", "price": {"value": f"{price:.2f}", "currency": "USD"},
+            "shippingOptions": [{"shippingCost": {"value": f"{ship:.2f}", "currency": "USD"}}],
+            "localizedAspects": [{"name": "Brand", "value": "Valve"}, {"name": "Storage", "value": storage},
+                                 {"name": "Color", "value": color}],
+            "estimatedAvailabilities": [{"estimatedAvailabilityStatus": stock, "estimatedAvailableQuantity": qty}],
+            "condition": "Used", "conditionId": "3000", "itemWebUrl": f"https://www.ebay.com/itm/777?var={vid}"}
+
+
+GROUP_RAW = raw(777, 300, title="Steam Deck OLED 512GB 1TB 64GB", itemGroupType="SELLER_DEFINED_VARIATIONS",
+                itemGroupHref="https://api.ebay.com/buy/browse/v1/item/get_items_by_item_group?item_group_id=777")
+
+
+class OptionPricingTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(os.path.join(self.tmp.name, "t.db"))
+        self.item = build_item({}, {"name": "Deck", "query": "steam deck oled", "require_words": ["oled", "512"],
+                                    "exclude_words": ["1tb"], "baseline": "asking"})
+        self.src = FakeSource()
+        self.src.listings = [raw(i, 500 + i, title="Steam Deck OLED 512GB") for i in range(30)] + [dict(GROUP_RAW)]
+        self.src.variants = [variant(1, 300, "64GB"), variant(2, 480, "512GB", "Black", stock="OUT_OF_STOCK", qty=0),
+                             variant(3, 520, "512GB", "White"), variant(4, 640, "1TB")]
+        self.src.lookups = []
+
+        def variations(gid):
+            self.src.lookups.append(gid)
+            if getattr(self.src, "fail", False):
+                raise RuntimeError("option lookup failed (500)")
+            return self.src.variants
+        self.src.variations = variations
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_labels_use_only_the_differing_aspects(self):
+        from pricewatch.variations import option_labels
+
+        self.assertEqual(option_labels(self.src.variants)[0], "Storage: 64GB, Color: White")
+
+    def test_listing_is_priced_by_the_matching_option(self):
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        got = next(l for l in rep.kept if l.item_id == "v1|777|0")
+        self.assertEqual(got.total, 520)  # not the $300 64GB, not the sold-out $480 Black
+        self.assertEqual(got.variant_id, "v1|777|3")
+        self.assertIn("[Storage: 512GB, Color: White]", got.title)
+        self.assertNotIn("v1|777|0", [c.listing.item_id for c in rep.candidates])  # no fake $300 "deal"
+        self.assertEqual((rep.option_lookups, rep.priced_by_option), (1, 1))
+        self.assertEqual(self.src.lookups, ["777"])
+
+    def test_lookups_are_reused_until_the_price_moves(self):
+        run_item(self.item, self.src, self.store, T0, "USD")
+        run_item(self.item, self.src, self.store, T0 + timedelta(hours=1), "USD")
+        self.assertEqual(len(self.src.lookups), 1)
+        self.src.listings[-1] = dict(GROUP_RAW, price={"value": "290.00", "currency": "USD"})
+        run_item(self.item, self.src, self.store, T0 + timedelta(hours=2), "USD")
+        self.assertEqual(len(self.src.lookups), 2)
+        run_item(self.item, self.src, self.store, T0 + timedelta(hours=9), "USD")
+        self.assertEqual(len(self.src.lookups), 3)  # older than 6 hours
+
+    def test_no_matching_option_says_why(self):
+        self.src.variants = [variant(1, 300, "64GB"), variant(4, 640, "1TB")]
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        reason = dict((l.item_id, r) for l, r in rep.excluded)["v1|777|0"]
+        self.assertTrue(reason.startswith("no option matches your filters (options: Storage: 64GB"))
+        run = self.store.runs("deck")[-1]
+        self.assertIn("no option matches your filters", run["excluded_reasons"])
+
+    def test_failed_lookup_keeps_scanning(self):
+        self.src.fail = True
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        self.assertEqual(len(rep.kept), 30)
+        self.assertIn("option lookup failed", dict((l.item_id, r) for l, r in rep.excluded)["v1|777|0"])
+
+    def test_switch_off_keeps_the_old_behavior(self):
+        item = build_item({}, {"name": "Deck", "query": "steam deck oled", "require_words": ["oled", "512"],
+                               "baseline": "asking", "check_variations": False})
+        rep = run_item(item, self.src, self.store, T0, "USD")
+        self.assertEqual(self.src.lookups, [])
+        self.assertIn("multi-option listing", dict((l.item_id, r) for l, r in rep.excluded)["v1|777|0"])
+
+    def test_stock_check_asks_about_the_chosen_option(self):
+        self.src.variants = [variant(3, 250, "512GB", "White")]
+        asked = []
+        self.src.availability = lambda ids: asked.extend(ids) or {"v1|777|3": {"status": "OUT_OF_STOCK", "qty": 0, "ended": False}}
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        self.assertIn("v1|777|3", asked)
+        self.assertNotIn("v1|777|0", [c.listing.item_id for c in rep.candidates])
+        self.assertEqual(dict((l.item_id, r) for l, r in rep.excluded)["v1|777|0"], "out of stock")
+
+    def test_lookup_limit_per_scan(self):
+        from pricewatch.listing import ListingFilter, normalize
+        from pricewatch.variations import resolve
+
+        raws = {f"v1|{i}|0": dict(GROUP_RAW, itemId=f"v1|{i}|0",
+                                  itemGroupHref=f"https://x/get_items_by_item_group?item_group_id={i}") for i in range(5)}
+        seen = {k: normalize(v) for k, v in raws.items()}
+        flt = ListingFilter(["512"], [], "USD")
+        n = resolve(seen, raws, flt, self.src, self.store, T0, True, max_lookups=2)
+        self.assertEqual(n, 2)
+        self.assertEqual(sum(1 for l in seen.values() if l.variant_id), 2)
+        self.assertEqual(sum(1 for l in seen.values() if l.group_note and "not looked up yet" in l.group_note), 3)
+
+    def test_client_calls_the_group_endpoint(self):
+        class S(FakeSession):
+            def get(self, url, headers=None, params=None, timeout=None):
+                self.gets.append((url, dict(params)))
+                return FakeResp(200, {"items": [variant(3, 520, "512GB")]})
+
+        sess = S(0)
+        client = EbayClient(AppConfig(items=[], client_id="a", client_secret="b"), session=sess)
+        self.assertEqual(len(client.variations("777")), 1)
+        self.assertTrue(sess.gets[0][0].endswith("/buy/browse/v1/item/get_items_by_item_group"))
+        self.assertEqual(sess.gets[0][1], {"item_group_id": "777"})
+
+
+class OptionWordsTest(unittest.TestCase):
+    def pick(self, require, exclude, variants, title):
+        from pricewatch.listing import ListingFilter, normalize
+        from pricewatch.variations import pick
+
+        group = normalize(dict(GROUP_RAW, title=title))
+        return pick(group, variants, ListingFilter(require, exclude, "USD"), True)
+
+    def test_model_word_still_matches_the_title(self):
+        vs = [variant(1, 420, "825GB"), variant(2, 530, "2TB")]
+        best, _ = self.pick(["ps5"], ["2tb"], vs, "Sony PS5 Console 825GB 2TB")
+        self.assertEqual((best.total, best.variant_label), (420, "Storage: 825GB"))
+
+    def test_required_color_beats_a_cheaper_color(self):
+        vs = [variant(1, 480, "512GB", "Black"), variant(2, 510, "512GB", "White")]
+        best, _ = self.pick(["oled", "white"], [], vs, "Steam Deck OLED 512GB Black White")
+        self.assertEqual((best.total, best.variant_label), (510, "Color: White"))
+
+    def test_size_in_title_but_no_such_option(self):
+        vs = [variant(1, 300, "64GB"), variant(4, 640, "1TB")]  # the 512GB option is gone
+        best, note = self.pick(["oled", "512"], [], vs, "Steam Deck OLED 64GB 512GB 1TB")
+        self.assertIsNone(best)
+        self.assertIn("no option matches", note)
+
+    def test_plain_listing_unchanged(self):
+        from pricewatch.listing import ListingFilter, normalize
+
+        flt = ListingFilter(["oled", "512"], ["1tb"], "USD")
+        self.assertEqual(flt.reject_reason(normalize(raw(1, 500, title="Steam Deck OLED 512GB not 1TB"))), "title has '1tb'")
+        self.assertIsNone(flt.reject_reason(normalize(raw(2, 500, title="Steam Deck OLED 512GB"))))
