@@ -73,3 +73,23 @@ def send(cfg: AppConfig, item: ItemConfig, candidates: list[Candidate]) -> list[
             except requests.RequestException as exc:
                 errors.append(f"discord: {exc}")
     return errors
+
+
+def send_test(cfg: AppConfig) -> list[str]:
+    """One test message to every configured channel."""
+    errors: list[str] = []
+    title, body = "pricewatch test", "Alerts work. Deals will arrive like this."
+    if cfg.ntfy_topic:
+        try:
+            r = requests.post(cfg.ntfy_server, json={"topic": cfg.ntfy_topic, "title": title, "message": body,
+                                                     "tags": ["white_check_mark"]}, timeout=15)
+            r.raise_for_status()
+        except requests.RequestException as exc:
+            errors.append(f"ntfy: {exc}")
+    if cfg.discord_webhook:
+        try:
+            r = requests.post(cfg.discord_webhook, json={"content": f"**{title}**\n{body}"}, timeout=15)
+            r.raise_for_status()
+        except requests.RequestException as exc:
+            errors.append(f"discord: {exc}")
+    return errors

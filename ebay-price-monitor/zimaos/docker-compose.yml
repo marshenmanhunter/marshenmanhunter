@@ -1,5 +1,7 @@
 # pricewatch for ZimaOS: Dashboard > + > Install a customized app > Import, paste this file.
 # Your config, price history and log live in /DATA/AppData/pricewatch on the NAS.
+# Web page: http://<your NAS address>:8399 (the app tile opens it).
+# Port 8399 taken by another app? Change only the "published" number below, then open that port instead.
 name: pricewatch
 services:
   pricewatch:
@@ -7,11 +9,31 @@ services:
     container_name: pricewatch
     restart: unless-stopped
     environment:
-      PRICEWATCH_EVERY: "60"   # minutes between scans
+      PRICEWATCH_EVERY: "60"   # default minutes between scans. The web page's Settings can override it.
       TZ: UTC
+    ports:
+      - target: 8399
+        published: "8399"
+        protocol: tcp
     volumes:
       - type: bind
         source: /DATA/AppData/pricewatch
         target: /data
         bind:
           create_host_path: true
+x-casaos:
+  id: io.github.marshenmanhunter.pricewatch
+  main: pricewatch
+  index: /
+  port_map: "8399"
+  scheme: http
+  icon: https://raw.githubusercontent.com/marshenmanhunter/marshenmanhunter/claude/ebay-price-monitor-yik77k/ebay-price-monitor/pricewatch/web/icon.svg
+  title:
+    en_US: pricewatch
+  tagline:
+    en_US: eBay price tracker and deal alerts
+  category: Finance
+  version: "0.2.0"
+  architectures:
+    - amd64
+    - arm64

@@ -1,8 +1,11 @@
 """Long-running mode for a NAS or server (Docker, ZimaOS, Unraid, a Raspberry Pi).
 
 Unlike `loop`, `serve` never exits on a setup problem. It:
-- creates config.yaml from the example on first start, then waits for you to fill it in
-- re-reads config.yaml before every scan, and scans right away when the file changes
+- creates config.yaml from the example on first start, then waits for keys
+- runs the web page (default port 8399) for adding, editing and pausing items
+- moves the items list from config.yaml into the database once, so the web page owns it
+- re-reads config.yaml before every scan, and rescans as soon as the keys or defaults change
+- scans a new or edited item right away, without rescanning everything
 - keeps going through bad keys, network errors and eBay outages, logging each problem once
 - writes everything to the screen (docker logs) and to pricewatch.log in the data folder,
   rotating the log at 5 MB so it never fills the disk
@@ -16,12 +19,15 @@ import os
 import shutil
 import signal
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import yaml
+
 from . import notify
-from .config import credential_problems, load_config
+from .config import AppConfig, credential_problems, load_config
 from .ebay import AUTH_HELP, EbayAuthError, EbayClient, EbayError
 from .monitor import run_item
 from .report import format_scan
@@ -31,8 +37,10 @@ LOG_MAX_BYTES = 5 * 1024 * 1024
 SETUP_RETRY_SECONDS = 30  # config missing or incomplete: cheap local check
 AUTH_RETRY_SECONDS = 300  # keys rejected: be polite to eBay's login server
 POLL_SECONDS = 1  # how often a wait checks config.yaml for edits and for a stop request
+DAILY_CALL_LIMIT = 5000  # eBay Browse API default
 
 EXAMPLE_CONFIG = Path(__file__).resolve().parent.parent / "config.example.yaml"
+GLOBAL_KEYS = ("ebay", "defaults", "database")  # a change here rescans every item
 
 
 class TeeLog(io.TextIOBase):
@@ -42,20 +50,23 @@ class TeeLog(io.TextIOBase):
         self.path = path
         self.stream = stream
         self.max_bytes = max_bytes
+        self.lock = threading.Lock()
         self.fh = open(path, "a", encoding="utf-8")
 
     def write(self, s: str) -> int:
-        if self.stream is not None:
-            self.stream.write(s)
-            self.stream.flush()
-        self.fh.write(s)
-        self.fh.flush()
+        with self.lock:
+            if self.stream is not None:
+                self.stream.write(s)
+                self.stream.flush()
+            self.fh.write(s)
+            self.fh.flush()
         return len(s)
 
     def flush(self) -> None:
-        if self.stream is not None:
-            self.stream.flush()
-        self.fh.flush()
+        with self.lock:
+            if self.stream is not None:
+                self.stream.flush()
+            self.fh.flush()
 
     def rotate_if_needed(self) -> None:
         try:
@@ -63,9 +74,10 @@ class TeeLog(io.TextIOBase):
                 return
         except OSError:
             return
-        self.fh.close()
-        os.replace(self.path, self.path.with_name(self.path.name + ".1"))
-        self.fh = open(self.path, "a", encoding="utf-8")
+        with self.lock:
+            self.fh.close()
+            os.replace(self.path, self.path.with_name(self.path.name + ".1"))
+            self.fh = open(self.path, "a", encoding="utf-8")
 
 
 def _stamp() -> str:
@@ -79,14 +91,41 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
+def _read_raw(path: Path) -> dict | None:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    except (OSError, yaml.YAMLError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 class Service:
     def __init__(self, data_dir: Path, every_minutes: int, no_notify: bool = False):
         self.data_dir = data_dir
         self.config_path = data_dir / "config.yaml"
-        self.every = every_minutes
+        self.every = every_minutes  # --every / PRICEWATCH_EVERY. scan_every_minutes in config wins.
         self.no_notify = no_notify
         self.last_status: str | None = None
         self.stopping = False
+        self.web_url: str | None = None
+
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.pending: set[str] = set()
+        self.pending_all = False
+        self.snapshot: dict | None = None  # config.yaml as parsed at the last scan
+        self.watch_mtime: float | None = None
+
+        # State the web page shows.
+        self.cfg: AppConfig | None = None
+        self.setup_ok = False
+        self.problem: str | None = None  # current setup problem, plain words
+        self.phase = "starting"
+        self.current_item: str | None = None
+        self.last_full_end: float | None = None
+        self.next_full_at: float | None = None
+        self.started = time.time()
+        self.extra_calls: dict[str, int] = {}  # test searches, by UTC date
 
     # --- messages -------------------------------------------------------------
 
@@ -96,6 +135,33 @@ class Service:
             print(f"[{_stamp()}] {msg}")
             self.last_status = msg
 
+    def interval_minutes(self) -> int:
+        if self.cfg and self.cfg.scan_every_minutes:
+            return self.cfg.scan_every_minutes
+        return self.every
+
+    def add_calls(self, n: int) -> None:
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        with self.lock:
+            self.extra_calls[day] = self.extra_calls.get(day, 0) + n
+
+    # --- requests from the web page ----------------------------------------------
+
+    def request_scan(self, keys: list[str] | None = None) -> None:
+        """Scan these items (or all, when None) as soon as the current scan ends."""
+        with self.lock:
+            if keys is None:
+                self.pending_all = True
+            else:
+                self.pending.update(keys)
+        self.wake.set()
+
+    def _take_pending(self) -> tuple[bool, set[str]]:
+        with self.lock:
+            all_, keys = self.pending_all, set(self.pending)
+            self.pending_all, self.pending = False, set()
+        return all_, keys
+
     # --- setup ----------------------------------------------------------------
 
     def ensure_config(self) -> bool:
@@ -104,49 +170,96 @@ class Service:
         if EXAMPLE_CONFIG.exists():
             shutil.copyfile(EXAMPLE_CONFIG, self.config_path)
             self.status(
-                f"created {self.config_path} from the example. Edit it: add your eBay keys "
-                "and the items to watch. Scanning starts as soon as you save it."
+                f"created {self.config_path} from the example. Add your eBay keys on the web page "
+                "(Settings) or in that file. Scanning starts as soon as you save them."
             )
         else:
             self.status(f"no config at {self.config_path}. Copy config.example.yaml there and edit it.")
         return False
 
-    # --- one scan ---------------------------------------------------------------
-
-    def scan_once(self) -> int:
-        """Run every item once. Returns seconds to wait before the next attempt."""
-        if not self.ensure_config():
-            return SETUP_RETRY_SECONDS
+    def load(self) -> AppConfig | None:
+        """Load config.yaml (moving its items into the database the first time). None on a problem."""
+        self.watch_mtime = _mtime(self.config_path)
         try:
             cfg = load_config(self.config_path)
+            if cfg.items_source == "config.yaml" and cfg.yaml_item_count:
+                from .configedit import import_yaml_items
+
+                store = Store(cfg.database)
+                try:
+                    n = import_yaml_items(self.config_path, store)
+                finally:
+                    store.close()
+                if n:
+                    print(f"[{_stamp()}] moved {n} item(s) from config.yaml to the web page. Manage them there from now on.")
+                self.watch_mtime = _mtime(self.config_path)
+                cfg = load_config(self.config_path)
         except SystemExit as exc:  # load_config reports bad YAML or settings this way
+            self.problem = f"config problem: {exc}"
             self.status(f"config problem: {exc}. Fix {self.config_path.name} and save it.")
+            return None
+        self.snapshot = _read_raw(self.config_path)
+        self.cfg = cfg
+        return cfg
+
+    # --- one scan ---------------------------------------------------------------
+
+    def scan_once(self, keys: set[str] | None = None) -> int:
+        """Scan every enabled item, or only `keys`. Returns seconds to wait before the next full scan."""
+        if not self.ensure_config():
+            self.problem = "waiting for eBay keys"
+            return SETUP_RETRY_SECONDS
+        cfg = self.load()
+        if cfg is None:
+            self.setup_ok = False
             return SETUP_RETRY_SECONDS
 
         hints = "".join(f"\n  ! {p}" for p in credential_problems(cfg))
         if not (cfg.client_id and cfg.client_secret):
-            self.status(f"waiting for eBay keys: add client_id and client_secret under ebay: in config.yaml.{hints}")
+            self.setup_ok = False
+            self.problem = "waiting for eBay keys"
+            self.status(f"waiting for eBay keys: add client_id and client_secret under ebay: in config.yaml, or on the web page.{hints}")
             return SETUP_RETRY_SECONDS
         try:
             client = EbayClient(cfg)
             client.token()
         except EbayAuthError:
-            self.status(f"{AUTH_HELP}{hints}\nRetrying every {AUTH_RETRY_SECONDS // 60} minutes, or right away when you save config.yaml.")
+            self.setup_ok = False
+            self.problem = "eBay rejected your keys (invalid_client)"
+            self.status(f"{AUTH_HELP}{hints}\nRetrying every {AUTH_RETRY_SECONDS // 60} minutes, or right away when you save new keys.")
             return AUTH_RETRY_SECONDS
         except (EbayError, OSError) as exc:  # eBay outage, DNS failure, no internet
+            self.setup_ok = False
+            self.problem = f"could not reach eBay: {exc}"
             self.status(f"could not reach eBay: {exc}. Retrying in {AUTH_RETRY_SECONDS // 60} minutes.")
             return AUTH_RETRY_SECONDS
 
+        self.setup_ok = True
+        self.problem = None
         self.last_status = None  # setup is fine; future setup problems print again
+        if keys is None:
+            todo = [i for i in cfg.items if i.enabled]
+        else:
+            todo = [i for i in cfg.items if i.key in keys]
+        if not todo:
+            if keys is None:
+                self.status("no items to watch yet. Add one on the web page.")
+            return self.interval_minutes() * 60
+
+        self.phase = "scanning"
         store = Store(cfg.database)
         try:
-            for item in cfg.items:
+            for item in todo:
                 if self.stopping:
                     break
+                self.current_item = item.name
+                now = datetime.now(timezone.utc).replace(microsecond=0)
+                before = client.calls
                 try:
-                    rep = run_item(item, client, store, datetime.now(timezone.utc).replace(microsecond=0), cfg.currency)
+                    rep = run_item(item, client, store, now, cfg.currency, cfg.marketplace)
                 except (EbayError, OSError) as exc:
                     print(f"== {item.name} ==\nerror: {exc}\n")
+                    store.record_error(item.key, now, str(exc), client.calls - before)
                     continue
                 print(format_scan(rep, cfg.currency))
                 if rep.new_alerts and not self.no_notify:
@@ -155,47 +268,116 @@ class Service:
                 print()
         finally:
             store.close()
-        print(f"[{_stamp()}] scan done. eBay API calls: {client.calls}. Next scan in {self.every} min.\n")
-        return self.every * 60
+            self.current_item = None
+            self.phase = "idle"
+        every = self.interval_minutes()
+        if keys is None:
+            print(f"[{_stamp()}] scan done. eBay API calls: {client.calls}. Next scan in {every} min.\n")
+        else:
+            print(f"[{_stamp()}] scanned {', '.join(i.name for i in todo)}. eBay API calls: {client.calls}.\n")
+        return every * 60
+
+    # --- config changes ---------------------------------------------------------
+
+    def on_config_changed(self) -> None:
+        """config.yaml changed on disk. Rescan only what the change affects."""
+        new = _read_raw(self.config_path)
+        old = self.snapshot
+        if old is None or new is None or not self.setup_ok:
+            print(f"[{_stamp()}] config.yaml changed, scanning now.")
+            self.last_status = None
+            self.request_scan(None)
+            return
+        self.snapshot = new
+        if any(old.get(k) != new.get(k) for k in GLOBAL_KEYS) or old.get("items") != new.get("items"):
+            print(f"[{_stamp()}] config.yaml changed, scanning now.")
+            self.request_scan(None)
+            return
+        if old.get("scan_every_minutes") != new.get("scan_every_minutes"):
+            try:
+                self.cfg = load_config(self.config_path)
+            except SystemExit as exc:
+                self.status(f"config problem: {exc}")
+                return
+            every = self.interval_minutes()
+            if self.last_full_end is not None:
+                self.next_full_at = self.last_full_end + every * 60
+            print(f"[{_stamp()}] scan interval is now {every} min.")
+            self.wake.set()
+            return
+        try:
+            self.cfg = load_config(self.config_path)  # alert or password settings: no scan needed
+        except SystemExit as exc:
+            self.status(f"config problem: {exc}")
 
     # --- waiting ----------------------------------------------------------------
 
-    def wait(self, seconds: float) -> None:
-        """Sleep, but wake early when config.yaml changes or Docker asks us to stop."""
-        start_mtime = _mtime(self.config_path)
-        deadline = time.monotonic() + seconds
-        while not self.stopping and time.monotonic() < deadline:
-            time.sleep(min(POLL_SECONDS, max(0.0, deadline - time.monotonic())))
-            if _mtime(self.config_path) != start_mtime:
-                print(f"[{_stamp()}] config.yaml changed, scanning now.")
-                self.last_status = None
+    def wait_until(self, deadline: float) -> None:
+        """Sleep until `deadline` (time.time()), a scan request, a config edit, or a stop."""
+        if self.watch_mtime is None:
+            self.watch_mtime = _mtime(self.config_path)
+        while not self.stopping and time.time() < deadline:
+            if self.wake.wait(min(POLL_SECONDS, max(0.0, deadline - time.time()))):
+                self.wake.clear()
                 return
+            m = _mtime(self.config_path)
+            if m != self.watch_mtime:
+                self.watch_mtime = m
+                self.on_config_changed()
+
+    def wait(self, seconds: float) -> None:
+        self.wait_until(time.time() + seconds)
 
     def run_forever(self, log: TeeLog | None = None) -> int:
-        print(f"[{_stamp()}] pricewatch service started. Data folder: {self.data_dir}. Scans every {self.every} min.")
+        where = f" Web page: {self.web_url}" if self.web_url else ""
+        print(f"[{_stamp()}] pricewatch service started. Data folder: {self.data_dir}. Scans every {self.every} min.{where}")
+        self.next_full_at = time.time()
         while not self.stopping:
             if log is not None:
                 log.rotate_if_needed()
+            all_, keys = self._take_pending()
             try:
-                delay = self.scan_once()
+                if all_ or time.time() >= (self.next_full_at or 0):
+                    delay = self.scan_once(None)
+                    if self.setup_ok:
+                        self.last_full_end = time.time()
+                    self.next_full_at = time.time() + delay
+                elif keys:
+                    delay = self.scan_once(keys)
+                    if not self.setup_ok:
+                        self.next_full_at = time.time() + delay
             except Exception as exc:  # never let one bad scan kill the service
+                self.phase = "idle"
+                self.current_item = None
                 print(f"[{_stamp()}] unexpected error: {type(exc).__name__}: {exc}. Retrying in 5 minutes.")
-                delay = AUTH_RETRY_SECONDS
-            self.wait(delay)
+                self.next_full_at = time.time() + AUTH_RETRY_SECONDS
+            self.phase = "idle" if self.setup_ok else "waiting for setup"
+            self.wait_until(self.next_full_at or time.time() + SETUP_RETRY_SECONDS)
         print(f"[{_stamp()}] stopped.")
         return 0
 
 
-def serve(data_dir: str, every_minutes: int, no_notify: bool = False) -> int:
-    path = Path(data_dir)
+def serve(data_dir: str, every_minutes: int, no_notify: bool = False,
+          host: str = "127.0.0.1", port: int | None = 8399) -> int:
+    path = Path(data_dir).resolve()
     path.mkdir(parents=True, exist_ok=True)
     log = TeeLog(path / "pricewatch.log", sys.__stdout__)
     sys.stdout = sys.stderr = log
 
     svc = Service(path, every_minutes, no_notify=no_notify)
+    if port:
+        from .web import start_web
+
+        try:
+            svc.web_url = start_web(svc, host, port)
+        except OSError as exc:
+            print(f"[{_stamp()}] web page could not start on port {port}: {exc}. "
+                  "Another app is probably using that port. Set PRICEWATCH_WEB_PORT to a free one. "
+                  "Scanning continues without the web page.")
 
     def _stop(signum, frame):  # PID 1 in a container ignores SIGTERM unless handled
         svc.stopping = True
+        svc.wake.set()
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)

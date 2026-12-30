@@ -14,7 +14,7 @@ Pick your system. Each guide takes you from nothing to scheduled scans.
 - [macOS](#macos)
 - [Windows](#windows)
 - [Linux](#linux)
-- [ZimaOS NAS (or any Docker host)](#zimaos-nas-or-any-docker-host): runs around the clock, no computer left on
+- [ZimaOS NAS (or any Docker host)](#zimaos-nas-or-any-docker-host): runs around the clock with a web page for managing items, no computer left on
 
 The computer guides share the same five steps:
 
@@ -284,9 +284,7 @@ cron skips runs while the machine sleeps. A Raspberry Pi or an always-on server 
 
 ## ZimaOS NAS (or any Docker host)
 
-A NAS stays on all day, so it scans around the clock without your computer. pricewatch runs as a Docker container. The image is built for Intel/AMD (ZimaBoard, ZimaCube) and ARM machines.
-
-**Tip:** get your eBay keys working on your computer first (`python -m pricewatch check`). Then move the same config.yaml to the NAS.
+A NAS stays on all day, so it scans around the clock without your computer. pricewatch runs as a Docker container with its own web page, where you add, edit and pause items. The image is built for Intel/AMD (ZimaBoard, ZimaCube) and ARM machines.
 
 ### 1. Install the app
 
@@ -300,50 +298,90 @@ services:
     container_name: pricewatch
     restart: unless-stopped
     environment:
-      PRICEWATCH_EVERY: "60"   # minutes between scans
+      PRICEWATCH_EVERY: "60"   # default minutes between scans. The web page's Settings can override it.
       TZ: UTC
+    ports:
+      - target: 8399
+        published: "8399"
+        protocol: tcp
     volumes:
       - type: bind
         source: /DATA/AppData/pricewatch
         target: /data
         bind:
           create_host_path: true
+x-casaos:
+  id: io.github.marshenmanhunter.pricewatch
+  main: pricewatch
+  index: /
+  port_map: "8399"
+  scheme: http
+  icon: https://raw.githubusercontent.com/marshenmanhunter/marshenmanhunter/claude/ebay-price-monitor-yik77k/ebay-price-monitor/pricewatch/web/icon.svg
+  title:
+    en_US: pricewatch
+  tagline:
+    en_US: eBay price tracker and deal alerts
+  category: Finance
+  version: "0.2.0"
+  architectures:
+    - amd64
+    - arm64
 ```
 
-The same file sits in this repo at `zimaos/docker-compose.yml`. ZimaOS asks for an app name or icon if it wants one. The app has no web page, so its dashboard tile opens nothing. That is normal.
+The same file sits in this repo at `zimaos/docker-compose.yml`.
 
-### 2. Add your config
+**Port 8399 taken?** Another app on the NAS may use it. Change only the `published: "8399"` line (and `port_map`) to a free number such as 8400. The app inside keeps 8399.
 
-On first start the app creates `/DATA/AppData/pricewatch/config.yaml` from the example and waits. Either:
+### 2. Open the web page
 
-- **Upload your own:** open the ZimaOS **Files** app, go to `AppData/pricewatch`, and upload the config.yaml from your computer, replacing the one there.
-- **Edit the created one:** download it, fill in keys and items ([how to edit the config](#edit-your-config)), upload it back.
+Click the app's tile, or open `http://<your NAS address>:8399` on any computer or phone at home. The NAS address is the one you use for the ZimaOS dashboard.
 
-The app checks the file every second. A scan starts as soon as you save a change. No restart needed.
+### 3. Add your eBay keys
 
-### 3. Check it works
+Open **Settings** on the page, paste your App ID and Cert ID ([how to get them](#get-your-ebay-api-keys)), and click **Save and test keys**. The page says right away whether eBay accepts them. Scanning starts on its own.
 
-Open `AppData/pricewatch/pricewatch.log` in the Files app. You see each scan, or a plain message saying what is missing (keys, items, a typo in the file). The log rotates at 5 MB, so it never fills the disk. Price history lives in `pricewatch.db` in the same folder.
+### 4. Add the items you want to watch
 
-### Change, update, report
+Click **+ Add item**. Type a name and the search words, tick the conditions, and set a price range. Click **Test search** before you save: it shows how many listings match, what your filters throw out, and the cheapest real matches, without saving anything. Save, and the first scan of that item runs at once.
 
-- **Scan more or less often:** change `PRICEWATCH_EVERY` in the app's settings, then save.
-- **Update to the newest version:** the image tag is `latest`. Use the app's update option if your ZimaOS version shows one. Your config and history stay in AppData either way.
-- **Reports and checks** need SSH access to the NAS (turn it on in ZimaOS settings):
+### Updating from an older version
+
+Your price history and keys carry over. On the first start, the app moves the items list out of config.yaml and into the web page, and keeps the old file as `config.yaml.bak`.
+
+1. Open the app's settings in ZimaOS and add the port: host `8399`, container `8399`, TCP. Or remove the app and import the new compose file above. Your data in `AppData/pricewatch` stays either way.
+2. Update the app to the latest image (the app's update option, or `docker pull ghcr.io/marshenmanhunter/pricewatch:latest` then restart it).
+
+### What the web page does
+
+- **Items:** every watched item with its current price, a 30-day trend line, its alert status, and the cheapest listing. Paused items stay listed with their history.
+- **Item page:** a price chart (asking median, the middle half of asking prices, and the likely-sold median), plus tabs for listings below market, the cheapest listings, price drops, likely sales, what your filters removed and why, every scan in a table, and a timeline of your edits and alerts. Each listing has a **price history** button. **Export CSV** downloads every scan.
+- **Edit:** change anything about an item. Renaming keeps its history. Changing the search drops listings that stop matching without counting them as sales, so the likely-sold price stays honest.
+- **Remove** moves an item to **Archived** with its history. Restore it later, merge its history into another item, or delete it for good.
+- **Settings:** eBay keys, your zip code, phone alerts (with a **Send test alert** button), minutes between scans, and an optional page password.
+- **Log:** the live scan output.
+- **Scan now** at the top runs every item at once. Each item page has its own Scan now.
+
+The page shows how many eBay API calls you used today and expect per day. eBay allows about 5,000.
+
+### Keeping data on the hard drives
+
+The database stays small: a summary row per scan, plus a row per listing that only changes when the price does. A few items scanned hourly use a few tens of MB a year. To store it on the HDDs anyway, stop the app, copy `AppData/pricewatch` to the new place, and point the compose `source:` line there.
+
+### Command line (optional, over SSH)
 
 ```bash
 docker logs -f pricewatch                              # live output
-docker exec pricewatch python -m pricewatch report     # price trends
+docker exec pricewatch python -m pricewatch report     # price trends in text
 docker exec pricewatch python -m pricewatch check      # test your keys
-docker pull ghcr.io/marshenmanhunter/pricewatch:latest && docker restart pricewatch   # manual update
 ```
 
 ### Other Docker hosts (Unraid, Synology, TrueNAS, a Raspberry Pi)
 
-Use the compose file above with `source` set to a folder on that machine, or:
+Use the compose file above with `source` set to a folder on that machine (other hosts ignore the `x-casaos` block), or:
 
 ```bash
 docker run -d --name pricewatch --restart unless-stopped \
+  -p 8399:8399 \
   -v /path/to/pricewatch-data:/data \
   ghcr.io/marshenmanhunter/pricewatch:latest
 ```
@@ -352,11 +390,12 @@ docker run -d --name pricewatch --restart unless-stopped \
 
 | You see | Fix |
 |---|---|
-| `waiting for eBay keys` in the log | Add `client_id` and `client_secret` under `ebay:` in config.yaml. |
-| `eBay rejected your keys (invalid_client)` | The file is fine. See [Get your eBay API keys](#get-your-ebay-api-keys). The app retries every 5 minutes, and right away when you save the file. |
-| `config.yaml is not valid YAML at line N` | Fix the indent on that line. Use spaces, not tabs. |
+| The page does not load | Check the app runs in the dashboard, and that you use the right port. The log says `web page could not start on port 8399` when another app holds it: change the published port. |
+| Banner: `Add your eBay keys` | Settings > eBay keys. |
+| Banner: `eBay rejected your keys` | The page saved them fine. See [Get your eBay API keys](#get-your-ebay-api-keys). The app retries every 5 minutes, and right away when you save new keys. |
+| `config.yaml is not valid YAML at line N` | You edited the file by hand. Fix the indent on that line. Use spaces, not tabs. |
 | Install fails with `denied` or `unauthorized` pulling the image | The image on GitHub is private. The repo owner sets it public once: GitHub profile > Packages > pricewatch > Package settings > Change visibility > Public. |
-| Nothing in the log for hours | Check the app is running in the dashboard. A stopped app does not scan. |
+| Badge: `Sold tracking paused: raise pages to fetch` | More listings match than the scan fetches. Edit the item, open Advanced, and raise Pages to fetch. Test search tells you the number. |
 
 ---
 
@@ -390,6 +429,8 @@ Then run `python -m pricewatch check`. It shows which keys it read, where from, 
 config.yaml is git-ignored, so your keys never get committed. For one-off runs you can instead set `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET` as environment variables. Scheduled scans only read config.yaml.
 
 ## Edit your config
+
+Using the web page (`serve`, or the NAS app)? Skip this section. Settings and **+ Add item** do it for you, and items live in the database instead of this file.
 
 config.yaml has four parts. The example file explains every setting in comments.
 
@@ -481,7 +522,7 @@ Same on every system, inside the activated virtualenv.
 | `python -m pricewatch run --item deck` | One item only (matches part of the name). |
 | `python -m pricewatch run --log pricewatch.log` | Same, output appended to a file. |
 | `python -m pricewatch loop --every 60` | Scan every 60 minutes until Ctrl+C. Simple alternative to step 5. |
-| `python -m pricewatch serve --data DIR` | Run forever for a NAS or server: waits for config, survives errors, rescans when config changes, logs to DIR/pricewatch.log. The Docker image runs this. |
+| `python -m pricewatch serve --data DIR` | Run forever with the web page at http://localhost:8399 (`--port` to change it, `--no-web` to skip it). Waits for keys, survives errors, logs to DIR/pricewatch.log. The Docker image runs this. On a computer it works too: your items then live on the web page instead of config.yaml. |
 | `python -m pricewatch report` | Trend per item: daily median chart, 1d/7d/30d change, likely-sold median, cheapest listings. |
 | `python -m pricewatch report --csv prices.csv` | Export every scan for a spreadsheet. |
 | `python -m pricewatch check` | Test your keys. |
@@ -525,6 +566,9 @@ pricewatch/
   demo.py      fake market simulator
   cli.py       commands
   service.py   long-running NAS/server mode (serve)
+  web.py       the web page's server and API
+  configedit.py  saves changes from the web page
+  web/         the web page itself (HTML, CSS, JavaScript, no outside libraries)
 scheduling/
   install-mac.sh        launchd job for macOS
   install-windows.ps1   Task Scheduler job for Windows

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import time
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Protocol
 
@@ -10,7 +11,7 @@ from .config import ItemConfig
 from .ebay import SearchResult
 from .listing import Listing, ListingFilter, normalize
 from .stats import Summary, robust_z, summarize
-from .store import Store
+from .store import GONE_SEARCH_CHANGED, Store
 
 
 class Source(Protocol):
@@ -44,6 +45,12 @@ class ItemReport:
     candidates: list[Candidate] = field(default_factory=list)
     new_alerts: list[Candidate] = field(default_factory=list)
     gone_now: int = 0
+    price_changes: int = 0
+    filtered_now: int = 0
+    search_changed: bool = False
+    api_calls: int | None = None
+    duration_s: float = 0.0
+    run_id: int | None = None
     warnings: list[str] = field(default_factory=list)
 
 
@@ -89,7 +96,11 @@ def classify(listing: Listing, base: Summary, label: str, item: ItemConfig) -> C
     return Candidate(listing, kind, pct, z, base.median, label, flags)
 
 
-def run_item(item: ItemConfig, source: Source, store: Store, now: datetime, currency: str) -> ItemReport:
+def run_item(
+    item: ItemConfig, source: Source, store: Store, now: datetime, currency: str, marketplace: str = ""
+) -> ItemReport:
+    started = time.monotonic()
+    calls_before = getattr(source, "calls", None)
     rep = ItemReport(item=item, ts=now)
     result = source.search(item)
     rep.total_available = result.total
@@ -125,32 +136,64 @@ def run_item(item: ItemConfig, source: Source, store: Store, now: datetime, curr
             "Stats use a sample and sold tracking is paused. Narrow the query or raise max_pages."
         )
 
-    store.record_run(item.key, now, result.total, len(sample), result.complete, rep.asking)
-    store.upsert_listings(item.key, sample, now)
-    if result.complete:
+    sig = item.search_signature(marketplace)
+    prev_sig = store.last_search_sig(item.key)
+    rep.search_changed = prev_sig is not None and prev_sig != sig
+
+    rep.price_changes = store.upsert_listings(item.key, sample, now)
+    rep.filtered_now = store.mark_filtered(item.key, rep.excluded, now)
+    store.upsert_excluded(item.key, rep.excluded, now)
+    if rep.search_changed:
+        dropped = store.mark_gone(item.key, main_ids, now, reason=GONE_SEARCH_CHANGED)
+        msg = (f"search settings changed. {dropped} tracked listings no longer match and were "
+               "dropped without counting as sold.")
+        rep.warnings.append(msg)
+        store.add_event(item.key, "search_changed", msg, now)
+    elif result.complete:
         rep.gone_now = store.mark_gone(item.key, main_ids, now)
 
     sold_prices = store.gone_totals(item.key, since=now - timedelta(days=item.sold_window_days))
     rep.sold = summarize(sold_prices)
 
     base, label, alerts_ok = choose_baseline(item, rep.asking, rep.sold)
-    if base is None:
-        return rep
-    rep.baseline_label = label
-    rep.learning = not alerts_ok
-    if rep.learning:
-        n = rep.sold.n if rep.sold else 0
-        rep.warnings.append(
-            f"learning: likely-sold baseline has {n}/{item.sold_min_sample} listings. "
-            "Outliers below are shown but not alerted. Set baseline: asking to alert now."
-        )
-    for listing in rep.kept:
-        cand = classify(listing, base, label, item)
-        if cand:
-            rep.candidates.append(cand)
-    rep.candidates.sort(key=lambda c: c.pct_below, reverse=True)
-    if alerts_ok:
-        for cand in rep.candidates:
-            if store.should_alert(item.key, cand.listing.item_id, cand.kind, cand.listing.total, now):
-                rep.new_alerts.append(cand)
+    if base is not None:
+        rep.baseline_label = label
+        rep.learning = not alerts_ok
+        if rep.learning:
+            n = rep.sold.n if rep.sold else 0
+            rep.warnings.append(
+                f"learning: likely-sold baseline has {n}/{item.sold_min_sample} listings. "
+                "Outliers below are shown but not alerted. Set baseline: asking to alert now."
+            )
+        for listing in rep.kept:
+            cand = classify(listing, base, label, item)
+            if cand:
+                rep.candidates.append(cand)
+        rep.candidates.sort(key=lambda c: c.pct_below, reverse=True)
+        if alerts_ok:
+            for cand in rep.candidates:
+                if store.should_alert(item.key, cand.listing.item_id, cand.kind, cand.listing.total, now):
+                    rep.new_alerts.append(cand)
+
+    if calls_before is not None:
+        rep.api_calls = getattr(source, "calls", 0) - calls_before
+    rep.duration_s = round(time.monotonic() - started, 2)
+    s = rep.sold
+    reasons: dict[str, int] = {}
+    for _, r in rep.excluded:
+        reasons[r] = reasons.get(r, 0) + 1
+    rep.run_id = store.record_run(
+        item.key, now, result.total, len(sample), result.complete, rep.asking,
+        fetched=rep.fetched, kept=len(rep.kept), excluded=len(rep.excluded), gone_now=rep.gone_now,
+        sold_n=s.n if s else 0, sold_median=s.median if s else None,
+        sold_p25=s.p25 if s else None, sold_p75=s.p75 if s else None,
+        baseline_label=rep.baseline_label, learning=int(rep.learning),
+        outliers=len(rep.candidates), new_alerts=len(rep.new_alerts), api_calls=rep.api_calls,
+        duration_s=rep.duration_s, warnings=rep.warnings, excluded_reasons=reasons, search_sig=sig,
+    )
+    alerted = {c.listing.item_id for c in rep.new_alerts}
+    store.record_candidates(rep.run_id, item.key, rep.candidates, alerted)
+    for cand in rep.new_alerts:
+        store.log_alert(item.key, cand, now)
+    store.save_item_meta(item.key, item.name, asdict(item), now)
     return rep

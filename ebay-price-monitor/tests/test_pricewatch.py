@@ -516,7 +516,7 @@ class ServeProcessTest(unittest.TestCase):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with tempfile.TemporaryDirectory() as tmp:
             env = {k: v for k, v in os.environ.items() if not k.startswith("EBAY_")}
-            proc = subprocess.Popen([sys.executable, "-m", "pricewatch", "serve", "--data", tmp],
+            proc = subprocess.Popen([sys.executable, "-m", "pricewatch", "serve", "--data", tmp, "--port", "0"],
                                     cwd=here, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline and not os.path.exists(os.path.join(tmp, "config.yaml")):
@@ -537,3 +537,289 @@ class ServeProcessTest(unittest.TestCase):
                              cwd=here, env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual(out.returncode, 2)
         self.assertIn("whole number", out.stderr)
+
+
+# --- web page era: database upgrade, sold-tracking safety, item editing, web API -------------
+
+OLD_SCHEMA = """
+CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, item_key TEXT NOT NULL, ts TEXT NOT NULL,
+    total_available INTEGER, sample_size INTEGER, complete INTEGER, median REAL, p10 REAL, p25 REAL,
+    p75 REAL, p90 REAL, min REAL, max REAL, mad REAL);
+CREATE TABLE listings (item_key TEXT NOT NULL, item_id TEXT NOT NULL, title TEXT, url TEXT, condition TEXT,
+    first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, first_total REAL, last_total REAL, gone_at TEXT,
+    PRIMARY KEY (item_key, item_id));
+CREATE TABLE alerts (item_key TEXT NOT NULL, item_id TEXT NOT NULL, kind TEXT NOT NULL, total REAL NOT NULL,
+    ts TEXT NOT NULL, PRIMARY KEY (item_key, item_id, kind));
+"""
+
+
+class StoreUpgradeTest(unittest.TestCase):
+    def test_old_database_upgrades_in_place(self):
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "old.db")
+            conn = sqlite3.connect(path)
+            conn.executescript(OLD_SCHEMA)
+            conn.execute("INSERT INTO runs (item_key, ts, median) VALUES ('deck', '2026-12-29T10:00:00+00:00', 733.92)")
+            conn.execute("INSERT INTO listings VALUES ('deck','1','t','u','Used','2026-12-29','2026-12-29',500,500,'2026-12-30T00:00:00+00:00')")
+            conn.commit()
+            conn.close()
+            store = Store(path)
+            try:
+                cols = {r["name"] for r in store.conn.execute("PRAGMA table_info(runs)")}
+                self.assertIn("sold_median", cols)
+                self.assertEqual(store.runs("deck")[0]["median"], 733.92)
+                # an old "gone" row still counts as likely sold
+                self.assertEqual(store.gone_totals("deck", datetime(2026, 12, 1, tzinfo=timezone.utc)), [500])
+            finally:
+                store.close()
+
+
+class SoldTrackingSafetyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(os.path.join(self.tmp.name, "t.db"))
+        self.src = FakeSource()
+        self.src.listings = [raw(i, 400 + i) for i in range(20)]
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def item(self, **kw):
+        return build_item({}, {"name": "Deck", "query": "steam deck oled", "require_words": ["oled"], **kw})
+
+    def test_changed_search_does_not_count_as_sold(self):
+        run_item(self.item(), self.src, self.store, T0, "USD")
+        self.src.listings = self.src.listings[:5]  # the new search matches fewer listings
+        rep = run_item(self.item(query="steam deck oled 1tb"), self.src, self.store, T0 + timedelta(hours=1), "USD")
+        self.assertTrue(rep.search_changed)
+        self.assertEqual(rep.gone_now, 0)
+        self.assertEqual(self.store.gone_totals("deck", T0 - timedelta(days=1)), [])
+        events = [r["kind"] for r in self.store.conn.execute("SELECT kind FROM events")]
+        self.assertIn("search_changed", events)
+
+    def test_newly_excluded_listing_does_not_count_as_sold(self):
+        self.src.listings.append(raw(99, 300, title="Steam Deck OLED 512GB carrying case"))
+        run_item(self.item(), self.src, self.store, T0, "USD")
+        run_item(self.item(exclude_words=["carrying case"]), self.src, self.store, T0 + timedelta(hours=1), "USD")
+        self.src.listings = [l for l in self.src.listings if "case" not in l["title"]]
+        rep = run_item(self.item(exclude_words=["carrying case"]), self.src, self.store, T0 + timedelta(hours=2), "USD")
+        self.assertEqual(rep.gone_now, 0)
+        self.assertEqual(self.store.gone_totals("deck", T0 - timedelta(days=1)), [])
+
+    def test_scan_detail_and_price_history(self):
+        run_item(self.item(), self.src, self.store, T0, "USD")
+        self.src.listings[0] = raw(0, 350)
+        rep = run_item(self.item(), self.src, self.store, T0 + timedelta(hours=1), "USD")
+        self.assertEqual(rep.price_changes, 1)
+        hist = self.store.conn.execute("SELECT total FROM price_history WHERE item_id='v1|0|0' ORDER BY ts").fetchall()
+        self.assertEqual([r["total"] for r in hist], [400, 350])
+        run = self.store.runs("deck")[-1]
+        self.assertEqual(run["fetched"], 20)
+        self.assertEqual(run["kept"], 20)
+
+
+class ConfigEditTest(unittest.TestCase):
+    def setUp(self):
+        from pathlib import Path
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "config.yaml"
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, "config.example.yaml"), encoding="utf-8") as fh:
+            self.path.write_text(fh.read(), encoding="utf-8")
+        self.store = Store(str(Path(self.tmp.name) / "pricewatch.db"))
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_import_then_edit_from_database(self):
+        from pricewatch import configedit as ce
+
+        self.assertEqual(ce.import_yaml_items(self.path, self.store), 2)
+        self.assertEqual(ce.import_yaml_items(self.path, self.store), 0)  # only once
+        cfg = load_config(self.path)
+        self.assertEqual(cfg.items_source, "web page")
+        text = self.path.read_text(encoding="utf-8")
+        self.assertNotIn("- name:", text)
+        self.assertIn("# Phone push, free, no account", text)  # comments survive
+        self.assertTrue((self.path.parent / "config.yaml.bak").exists())
+
+        key, saved = ce.save_item(self.store, cfg.defaults, None, {
+            "name": "Switch OLED", "query": "switch oled", "min_price": "$120", "max_price": "",
+            "require_words": "oled, white", "condition_ids": ["3000"], "deal_pct": "0.25"})
+        self.assertEqual(saved["min_price"], 120)
+        self.assertEqual(saved["require_words"], ["oled", "white"])
+        self.assertNotIn("max_price", saved)
+        with self.assertRaises(ValueError):
+            ce.save_item(self.store, cfg.defaults, None, {"name": "Switch OLED", "query": "x"})
+        with self.assertRaises(ValueError) as ctx:
+            ce.save_item(self.store, cfg.defaults, None, {"name": "Y", "query": "y", "max_pages": "lots"})
+        self.assertIn("pages to fetch", str(ctx.exception))
+
+    def test_rename_moves_history_and_remove_keeps_it(self):
+        from pricewatch import configedit as ce
+
+        ce.save_item(self.store, {}, None, {"name": "Deck", "query": "steam deck"})
+        self.store.record_run("deck", T0, 10, 10, True, None)
+        ce.save_item(self.store, {}, "deck", {"name": "Deck OLED", "query": "steam deck"})
+        self.assertEqual(len(self.store.runs("deck-oled")), 1)
+        self.assertEqual(len(self.store.runs("deck")), 0)
+        ce.remove_item(self.store, "deck-oled")
+        self.assertEqual(self.store.watch_items(), [])
+        self.assertEqual(len(self.store.runs("deck-oled")), 1)
+        meta = self.store.conn.execute("SELECT settings FROM item_meta WHERE item_key='deck-oled'").fetchone()
+        key = ce.restore_item(self.store, {}, __import__("json").loads(meta["settings"]))
+        self.assertEqual(key, "deck-oled")
+
+    def test_settings_keep_comments(self):
+        from pricewatch import configedit as ce
+
+        ce.save_settings(self.path, {"client_id": "Abc-PRD-1", "client_secret": "PRD-2", "ship_to_zip": "07030",
+                                     "ntfy_topic": "pw-x", "scan_every_minutes": 30, "web_password": "hunter2"})
+        cfg = load_config(self.path)
+        self.assertEqual((cfg.client_id, cfg.ship_to_zip, cfg.scan_every_minutes), ("Abc-PRD-1", "07030", 30))
+        self.assertTrue(ce.check_password("hunter2", cfg.web_password_hash, None))
+        self.assertFalse(ce.check_password("nope", cfg.web_password_hash, None))
+        self.assertNotIn("hunter2", self.path.read_text(encoding="utf-8"))
+        self.assertIn("# Applies to every item", self.path.read_text(encoding="utf-8"))
+
+
+class WebApiTest(unittest.TestCase):
+    """The real HTTP server on a free port, with a fake eBay behind it."""
+
+    def setUp(self):
+        import threading
+        from pathlib import Path
+
+        from pricewatch import service, web
+
+        self.tmp = tempfile.TemporaryDirectory()
+        data = Path(self.tmp.name)
+        (data / "config.yaml").write_text(
+            f"ebay:\n  client_id: {CredentialTest.GOOD_ID}\n  client_secret: {CredentialTest.GOOD_SECRET}\n"
+            "items:\n  - name: Deck\n    query: steam deck\n", encoding="utf-8")
+        self.svc = service.Service(data, every_minutes=60)
+        self._orig = (service.EbayClient, web.EbayClient)
+        fake = lambda cfg: EbayClient(cfg, session=FakeSession(total=30))  # noqa: E731
+        service.EbayClient = web.EbayClient = fake
+        service.print = lambda *a, **k: None
+        self.svc.scan_once()  # imports the YAML item, first scan
+        self.server = web.make_server(self.svc, "127.0.0.1", 0)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.cookie = None
+
+    def tearDown(self):
+        from pricewatch import service, web
+
+        self.server.shutdown()
+        self.server.server_close()
+        service.EbayClient, web.EbayClient = self._orig
+        del service.print
+        self.tmp.cleanup()
+
+    def call(self, method, path, body=None, header=True):
+        import json
+        import urllib.error
+        import urllib.request
+
+        req = urllib.request.Request(self.base + path, method=method,
+                                     data=None if body is None else json.dumps(body).encode())
+        if body is not None:
+            req.add_header("Content-Type", "application/json")
+        if header:
+            req.add_header("X-Pricewatch", "1")
+        if self.cookie:
+            req.add_header("Cookie", self.cookie)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                if r.headers.get("Set-Cookie"):
+                    self.cookie = r.headers["Set-Cookie"].split(";")[0]
+                raw_ = r.read()
+                return r.status, (json.loads(raw_) if r.headers.get_content_type() == "application/json" else raw_)
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+
+    def test_state_page_and_item(self):
+        code, st = self.call("GET", "/api/state")
+        self.assertEqual(code, 200)
+        self.assertEqual([i["key"] for i in st["items"]], ["deck"])
+        self.assertEqual(st["items"][0]["last"]["sample_size"], 30)
+        code, page = self.call("GET", "/")
+        self.assertEqual(code, 200)
+        self.assertIn(b"pricewatch", page)
+        code, d = self.call("GET", "/api/items/deck")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(d["cheapest"]), 25)
+        code, _ = self.call("GET", "/static/../web.py")
+        self.assertEqual(code, 404)
+
+    def test_changes_need_header(self):
+        code, _ = self.call("POST", "/api/items", {"values": {"name": "X", "query": "x"}}, header=False)
+        self.assertEqual(code, 403)
+
+    def test_add_edit_pause_remove(self):
+        code, r = self.call("POST", "/api/items", {"values": {"name": "Switch", "query": "switch oled"}})
+        self.assertEqual((code, r["key"]), (200, "switch"))
+        self.assertIn("switch", self.svc.pending)  # scanned right away
+        code, r = self.call("POST", "/api/items", {"values": {"name": "", "query": "x"}})
+        self.assertEqual(code, 400)
+        code, r = self.call("PUT", "/api/items/switch", {"values": {"name": "Switch OLED", "query": "switch oled"}})
+        self.assertEqual(r["key"], "switch-oled")
+        self.assertEqual(self.call("POST", "/api/items/switch-oled/enabled", {"enabled": False})[0], 200)
+        self.assertEqual(self.call("DELETE", "/api/items/deck")[0], 200)
+        code, a = self.call("GET", "/api/archived")
+        self.assertEqual([x["key"] for x in a["archived"]], ["deck"])
+        code, r = self.call("POST", "/api/archived/deck/restore", {})
+        self.assertEqual(r["key"], "deck")
+
+    def test_test_search_and_settings_hide_keys(self):
+        code, r = self.call("POST", "/api/test-search", {"values": {"name": "T", "query": "steam deck"}})
+        self.assertEqual(code, 200)
+        self.assertEqual(r["total"], 30)
+        code, s = self.call("GET", "/api/settings")
+        self.assertNotIn(CredentialTest.GOOD_SECRET, str(s))
+        self.assertTrue(self.call("POST", "/api/check-keys", {})[1]["ok"])
+
+    def test_password(self):
+        self.call("POST", "/api/settings", {"web_password": "s3cret"})
+        self.assertEqual(self.call("GET", "/api/state")[0], 401)
+        self.assertEqual(self.call("GET", "/")[0], 200)  # the page itself loads and shows a login box
+        import time as _t
+        t = _t.monotonic()
+        self.assertEqual(self.call("POST", "/api/login", {"password": "wrong"})[0], 401)
+        self.assertGreater(_t.monotonic() - t, 0.9)  # slows guessing
+        self.assertEqual(self.call("POST", "/api/login", {"password": "s3cret"})[0], 200)
+        self.assertEqual(self.call("GET", "/api/state")[0], 200)
+
+
+class PartialScanTest(unittest.TestCase):
+    def test_request_scan_only_scans_named_items(self):
+        from pathlib import Path
+
+        from pricewatch import service
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "config.yaml").write_text(
+                f"ebay:\n  client_id: {CredentialTest.GOOD_ID}\n  client_secret: {CredentialTest.GOOD_SECRET}\n"
+                "items:\n  - name: A\n    query: a\n  - name: B\n    query: b\n", encoding="utf-8")
+            orig = service.EbayClient
+            service.EbayClient = lambda cfg: EbayClient(cfg, session=FakeSession(total=12))
+            service.print = lambda *a, **k: None
+            try:
+                svc = service.Service(data, 60)
+                svc.scan_once(None)
+                svc.scan_once({"b"})
+                store = Store(str(data / "pricewatch.db"))
+                try:
+                    self.assertEqual((len(store.runs("a")), len(store.runs("b"))), (1, 2))
+                finally:
+                    store.close()
+            finally:
+                service.EbayClient = orig
+                del service.print

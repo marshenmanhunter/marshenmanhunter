@@ -1,5 +1,6 @@
 # pricewatch as a container for a NAS (ZimaOS, Unraid, Synology) or any Docker host.
 # Everything you edit or keep lives in /data: config.yaml, pricewatch.db, pricewatch.log.
+# The web page listens on port 8399.
 FROM python:3.12-slim
 
 LABEL org.opencontainers.image.title="pricewatch" \
@@ -11,7 +12,9 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PRICEWATCH_DATA=/data \
-    PRICEWATCH_EVERY=60
+    PRICEWATCH_EVERY=60 \
+    PRICEWATCH_WEB_HOST=0.0.0.0 \
+    PRICEWATCH_WEB_PORT=8399
 
 WORKDIR /app
 COPY requirements.txt .
@@ -20,4 +23,7 @@ COPY config.example.yaml .
 COPY pricewatch ./pricewatch
 
 VOLUME /data
+EXPOSE 8399
+HEALTHCHECK --interval=60s --timeout=5s --start-period=20s --retries=3 \
+  CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/' % os.environ.get('PRICEWATCH_WEB_PORT','8399'), timeout=4)" || exit 1
 CMD ["python", "-m", "pricewatch", "serve"]

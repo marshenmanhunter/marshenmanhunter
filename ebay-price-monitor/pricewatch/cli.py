@@ -35,8 +35,10 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     failures = 0
     for item in cfg.find_items(args.item):
+        if not item.enabled and not args.item:
+            continue
         try:
-            rep = run_item(item, client, store, _now(), cfg.currency)
+            rep = run_item(item, client, store, _now(), cfg.currency, cfg.marketplace)
         except (EbayError, OSError) as exc:
             failures += 1
             print(f"== {item.name} ==\nerror: {exc}\n", file=sys.stderr)
@@ -96,6 +98,9 @@ def cmd_check(args: argparse.Namespace) -> int:
         client = EbayClient(cfg)
         client.token()
         print("credentials OK, token received")
+        if not cfg.items:
+            print("no items yet, so no test search. Add one on the web page or in config.yaml.")
+            return 0
         item = cfg.items[0]
         data = client.search_page(item)
         print(f"search OK: '{item.query}' matches {data.get('total', 0)} listings")
@@ -161,7 +166,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print("error: scan interval must be at least 1 minute", file=sys.stderr)
         return 2
     data = args.data or os.environ.get("PRICEWATCH_DATA", "data")
-    return serve(data, every, no_notify=args.no_notify)
+    raw_port = args.port if args.port is not None else os.environ.get("PRICEWATCH_WEB_PORT", "8399")
+    try:
+        port = int(raw_port)
+    except ValueError:
+        print(f"error: PRICEWATCH_WEB_PORT must be a port number, got {raw_port!r}", file=sys.stderr)
+        return 2
+    host = args.host or os.environ.get("PRICEWATCH_WEB_HOST", "127.0.0.1")
+    return serve(data, every, no_notify=args.no_notify, host=host, port=None if args.no_web or port == 0 else port)
 
 
 def _default_config() -> str:
@@ -203,6 +215,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--data", help="folder holding config.yaml, the database and the log (env PRICEWATCH_DATA, default ./data)")
     sp.add_argument("--every", type=int, help="minutes between scans (env PRICEWATCH_EVERY, default 60)")
     sp.add_argument("--no-notify", action="store_true")
+    sp.add_argument("--port", type=int, help="web page port (env PRICEWATCH_WEB_PORT, default 8399)")
+    sp.add_argument("--host", help="web page address to listen on (env PRICEWATCH_WEB_HOST, default 127.0.0.1 = "
+                                   "this computer only; the Docker image uses 0.0.0.0 so your network can reach it)")
+    sp.add_argument("--no-web", action="store_true", help="scan only, no web page")
     sp.set_defaults(func=cmd_serve)
 
     sp = sub.add_parser("check", help="test your eBay credentials with one search")

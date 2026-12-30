@@ -24,6 +24,7 @@ class Listing:
     seller_score: int | None = None
     seller_pct: float | None = None
     is_variation_group: bool = False
+    image_url: str | None = None
 
 
 def _money(obj: Any) -> float | None:
@@ -66,6 +67,9 @@ def normalize(raw: dict[str, Any], include_shipping: bool = True) -> Listing | N
     total = price + (shipping or 0.0) if include_shipping else price
 
     seller = raw.get("seller") or {}
+    image = (raw.get("image") or {}).get("imageUrl") or next(
+        (t.get("imageUrl") for t in raw.get("thumbnailImages") or [] if t.get("imageUrl")), None
+    )
     return Listing(
         item_id=item_id,
         title=raw.get("title", ""),
@@ -80,6 +84,7 @@ def normalize(raw: dict[str, Any], include_shipping: bool = True) -> Listing | N
         seller_score=_int(seller.get("feedbackScore")),
         seller_pct=_float(seller.get("feedbackPercentage")),
         is_variation_group=bool(raw.get("itemGroupType") or raw.get("itemGroupHref")),
+        image_url=image,
     )
 
 

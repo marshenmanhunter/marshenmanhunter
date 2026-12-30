@@ -70,6 +70,7 @@ def slugify(text: str) -> str:
 class ItemConfig:
     name: str
     query: str
+    enabled: bool = True  # false = paused: kept with its history, not scanned
     # eBay search filters
     buying_options: list[str] = field(default_factory=lambda: ["FIXED_PRICE"])
     condition_ids: list[int] | None = None
@@ -99,6 +100,21 @@ class ItemConfig:
     @property
     def key(self) -> str:
         return slugify(self.name)
+
+    def search_signature(self, marketplace: str = "") -> str:
+        """Settings that change which listings eBay returns. When this changes between scans,
+        listings that stop matching are dropped without counting as sold."""
+        parts = [
+            marketplace,
+            " ".join(self.query.lower().split()),
+            ",".join(sorted(self.buying_options or [])),
+            ",".join(str(c) for c in sorted(self.condition_ids or [])),
+            self.category_id or "",
+            "" if self.min_price is None else f"{self.min_price:g}",
+            "" if self.max_price is None else f"{self.max_price:g}",
+            self.item_location_country or "",
+        ]
+        return "|".join(parts)
 
     def all_excludes(self) -> list[str]:
         base = BUILTIN_EXCLUDES if self.use_builtin_excludes else []
@@ -139,6 +155,8 @@ def build_item(defaults: dict[str, Any], raw: dict[str, Any]) -> ItemConfig:
         merged["condition_ids"] = [int(c) for c in merged["condition_ids"]]
     if merged.get("buying_options"):
         merged["buying_options"] = [str(b).upper() for b in merged["buying_options"]]
+    if merged.get("category_id") in ("", None):
+        merged.pop("category_id", None)
     if merged.get("category_id") is not None:
         merged["category_id"] = str(merged["category_id"])
     item = ItemConfig(**merged)
@@ -149,6 +167,9 @@ def build_item(defaults: dict[str, Any], raw: dict[str, Any]) -> ItemConfig:
 @dataclass
 class AppConfig:
     items: list[ItemConfig]
+    items_source: str = "config.yaml"  # or "web page" once items are managed there
+    yaml_item_count: int = 0
+    defaults: dict = field(default_factory=dict)
     database: str = "pricewatch.db"
     marketplace: str = "EBAY_US"
     client_id: str | None = None
@@ -162,6 +183,9 @@ class AppConfig:
     ntfy_topic: str | None = None
     ntfy_server: str = "https://ntfy.sh"
     discord_webhook: str | None = None
+    scan_every_minutes: int | None = None  # None = use --every / PRICEWATCH_EVERY
+    web_password: str | None = None
+    web_password_hash: str | None = None
 
     @property
     def currency(self) -> str:
@@ -200,23 +224,41 @@ def load_config(path: str | Path) -> AppConfig:
     notify = data.get("notify") or {}
     defaults = data.get("defaults") or {}
     raw_items = data.get("items") or []
-    if not raw_items:
-        raise SystemExit("config has no items to watch")
-
-    items = []
-    for raw in raw_items:
+    if not isinstance(raw_items, list):
+        raise SystemExit("'items:' should be a list. Start each item with '- name:'")
+    web = data.get("web") or {}
+    every = data.get("scan_every_minutes")
+    if every not in (None, ""):
         try:
-            items.append(build_item(defaults, raw))
-        except (TypeError, ValueError) as exc:
-            raise SystemExit(f"bad item config {raw.get('name', raw)!r}: {exc}") from exc
-    keys = [i.key for i in items]
-    dupes = {k for k in keys if keys.count(k) > 1}
-    if dupes:
-        raise SystemExit(f"item names must be unique, duplicates: {', '.join(dupes)}")
+            every = int(every)
+        except (TypeError, ValueError):
+            raise SystemExit(f"scan_every_minutes must be a whole number, got {every!r}") from None
+        if every < 1:
+            raise SystemExit("scan_every_minutes must be at least 1")
+    else:
+        every = None
 
     db = Path(data.get("database") or "pricewatch.db")
     if not db.is_absolute():
         db = path.parent / db
+    from .store import read_watch_items
+
+    web_items = read_watch_items(str(db))
+    yaml_item_count = len(raw_items)
+    items_source = "web page" if web_items else "config.yaml"
+    items = []
+    for raw in web_items or raw_items:
+        if not isinstance(raw, dict):
+            raise SystemExit("each item under 'items:' should start with '- name:'")
+        try:
+            items.append(build_item(defaults, raw))
+        except (TypeError, ValueError) as exc:
+            raise SystemExit(f"bad item {raw.get('name', raw)!r} (from {items_source}): {exc}") from exc
+
+    keys = [i.key for i in items]
+    dupes = {k for k in keys if keys.count(k) > 1}
+    if dupes:
+        raise SystemExit(f"item names must be unique, duplicates: {', '.join(dupes)}")
 
     ship_to = ebay.get("ship_to") or {}
     cid, cid_src = _credential("EBAY_CLIENT_ID", ebay.get("client_id"))
@@ -224,6 +266,9 @@ def load_config(path: str | Path) -> AppConfig:
     file_has_keys = bool(ebay.get("client_id") or ebay.get("client_secret"))
     return AppConfig(
         items=items,
+        items_source=items_source,
+        yaml_item_count=yaml_item_count,
+        defaults=dict(defaults),
         database=str(db),
         marketplace=ebay.get("marketplace", "EBAY_US"),
         client_id=cid,
@@ -237,6 +282,9 @@ def load_config(path: str | Path) -> AppConfig:
         ntfy_topic=os.environ.get("PRICEWATCH_NTFY_TOPIC") or notify.get("ntfy_topic") or None,
         ntfy_server=notify.get("ntfy_server", "https://ntfy.sh").rstrip("/"),
         discord_webhook=os.environ.get("PRICEWATCH_DISCORD_WEBHOOK") or notify.get("discord_webhook") or None,
+        scan_every_minutes=every,
+        web_password=os.environ.get("PRICEWATCH_WEB_PASSWORD") or (str(web["password"]) if web.get("password") else None),
+        web_password_hash=web.get("password_hash") or None,
     )
 
 

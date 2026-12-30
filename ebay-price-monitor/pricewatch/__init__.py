@@ -6,4 +6,4 @@ import warnings
 # yet HTTPS to eBay works. Hide it so real errors stay readable.
 warnings.filterwarnings("ignore", message=r"urllib3 v2 only supports OpenSSL")
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

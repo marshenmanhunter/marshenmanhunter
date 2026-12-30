@@ -1,0 +1,836 @@
+"""The pricewatch web page: a small JSON API plus one static page, on Python's built-in server.
+
+Runs inside `serve` on its own thread. Every request opens its own database connection.
+No outside requests: the page, its charts and its styles all come from this server.
+
+Safety:
+- optional password (Settings), checked with a signed cookie
+- every change needs the X-Pricewatch header, which a page on another site cannot send
+  without the browser asking this server first (and it never says yes), so other sites
+  cannot make changes through your browser
+- keys are never sent to the browser, only masked
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import hmac
+import io
+import json
+import math
+import mimetypes
+import re
+import secrets
+import threading
+import time
+from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, quote_plus, urlparse
+
+from . import __version__, configedit, notify
+from .config import MARKETPLACE_CURRENCY, AppConfig, build_item, credential_problems, load_config, mask, slugify
+from .ebay import EbayAuthError, EbayClient, EbayError
+from .listing import ListingFilter, normalize
+from .stats import daily_medians, pct_change, summarize
+from .store import Store
+
+STATIC = Path(__file__).resolve().parent / "web"
+SESSION_DAYS = 30
+EBAY_SITES = {
+    "EBAY_US": "www.ebay.com", "EBAY_GB": "www.ebay.co.uk", "EBAY_DE": "www.ebay.de", "EBAY_CA": "www.ebay.ca",
+    "EBAY_AU": "www.ebay.com.au", "EBAY_FR": "www.ebay.fr", "EBAY_IT": "www.ebay.it", "EBAY_ES": "www.ebay.es",
+    "EBAY_IE": "www.ebay.ie", "EBAY_NL": "www.ebay.nl",
+}
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _row(r) -> dict:
+    d = dict(r)
+    for k in ("warnings", "excluded_reasons", "flags"):
+        if k in d and isinstance(d[k], str):
+            try:
+                d[k] = json.loads(d[k])
+            except ValueError:
+                pass
+    return d
+
+
+def _today_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+class App:
+    def __init__(self, svc):
+        self.svc = svc
+        self.data_dir: Path = svc.data_dir
+        self.config_path: Path = svc.config_path
+        secret_file = self.data_dir / ".web_secret"
+        if not secret_file.exists():
+            secret_file.write_text(secrets.token_hex(32))
+            try:
+                secret_file.chmod(0o600)
+            except OSError:
+                pass
+        self.secret = secret_file.read_text().strip().encode()
+
+    # --- helpers ---------------------------------------------------------------
+
+    def cfg(self, required: bool = True) -> AppConfig | None:
+        try:
+            return load_config(self.config_path)
+        except SystemExit as exc:
+            if required:
+                raise ApiError(409, f"config.yaml has a problem: {exc}") from None
+            return None
+
+    def store(self, cfg: AppConfig | None) -> Store:
+        return Store(cfg.database if cfg else str(self.data_dir / "pricewatch.db"))
+
+    def defaults(self, cfg: AppConfig | None) -> dict:
+        return cfg.defaults if cfg else {}
+
+    # --- auth ------------------------------------------------------------------
+
+    def password_set(self, cfg: AppConfig | None) -> bool:
+        return bool(cfg and (cfg.web_password or cfg.web_password_hash))
+
+    def make_cookie(self) -> str:
+        exp = str(int(time.time()) + SESSION_DAYS * 86400)
+        sig = hmac.new(self.secret, exp.encode(), hashlib.sha256).hexdigest()
+        return f"{exp}.{sig}"
+
+    def cookie_ok(self, value: str | None) -> bool:
+        if not value or "." not in value:
+            return False
+        exp, sig = value.split(".", 1)
+        good = hmac.new(self.secret, exp.encode(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig, good) and exp.isdigit() and int(exp) > time.time()
+
+    # --- read endpoints ----------------------------------------------------------
+
+    def state(self) -> dict:
+        svc = self.svc
+        cfg = self.cfg(required=False)
+        out: dict[str, Any] = {
+            "version": __version__,
+            "now": time.time(),
+            "phase": svc.phase,
+            "current_item": svc.current_item,
+            "problem": svc.problem,
+            "setup_ok": svc.setup_ok,
+            "next_full_at": svc.next_full_at,
+            "last_full_end": svc.last_full_end,
+            "interval": svc.interval_minutes(),
+            "call_limit": 5000,
+            "items": [],
+            "archived": 0,
+            "config_error": None,
+            "currency": cfg.currency if cfg else "USD",
+            "marketplace": cfg.marketplace if cfg else "EBAY_US",
+            "has_keys": bool(cfg and cfg.client_id and cfg.client_secret),
+            "password_set": self.password_set(cfg),
+        }
+        if cfg is None:
+            try:
+                load_config(self.config_path)
+            except SystemExit as exc:
+                out["config_error"] = str(exc)
+        store = self.store(cfg)
+        try:
+            today = _today_utc()
+            row = store.conn.execute(
+                "SELECT COALESCE(SUM(api_calls),0) AS n FROM runs WHERE ts >= ?", (today,)
+            ).fetchone()
+            out["calls_today"] = int(row["n"]) + svc.extra_calls.get(today, 0)
+            est = 0.0
+            per_day = 1440 / max(1, svc.interval_minutes())
+            since = datetime.now(timezone.utc) - timedelta(days=30)
+            for item in (cfg.items if cfg else []):
+                last = store.conn.execute(
+                    "SELECT * FROM runs WHERE item_key=? ORDER BY id DESC LIMIT 1", (item.key,)
+                ).fetchone()
+                last_ok = store.conn.execute(
+                    "SELECT * FROM runs WHERE item_key=? AND error IS NULL ORDER BY id DESC LIMIT 1", (item.key,)
+                ).fetchone()
+                if item.enabled:
+                    est += (last_ok["api_calls"] if last_ok and last_ok["api_calls"] else item.max_pages) * per_day
+                runs = store.runs(item.key, since=since)
+                series = daily_medians([(r["ts"], r["median"]) for r in runs])
+                sold_series = daily_medians([(r["ts"], r["sold_median"]) for r in runs
+                                             if "sold_median" in r.keys() and r["sold_n"] and r["sold_n"] >= item.sold_min_sample])
+                cheap = store.cheapest_active(item.key, limit=1)
+                alerts = store.conn.execute(
+                    "SELECT COUNT(*) AS n FROM alert_log WHERE item_key=? AND ts >= ?", (item.key, since.isoformat())
+                ).fetchone()["n"]
+                out["items"].append({
+                    "key": item.key,
+                    "name": item.name,
+                    "query": item.query,
+                    "enabled": item.enabled,
+                    "baseline": item.baseline,
+                    "sold_min_sample": item.sold_min_sample,
+                    "last": _row(last_ok) if last_ok else None,
+                    "last_error": last["error"] if last and last["error"] else None,
+                    "last_error_ts": last["ts"] if last and last["error"] else None,
+                    "spark": [[d.isoformat(), v] for d, v in series],
+                    "sold_spark": [[d.isoformat(), v] for d, v in sold_series],
+                    "change_7d": pct_change(series, 7),
+                    "change_1d": pct_change(series, 1),
+                    "cheapest": _row(cheap[0]) if cheap else None,
+                    "alerts_30d": alerts,
+                    "outlier_count": last_ok["outliers"] if last_ok and "outliers" in last_ok.keys() else None,
+                })
+            out["calls_est_day"] = round(est)
+            current = {i.key for i in (cfg.items if cfg else [])}
+            out["archived"] = len([k for k in store.item_keys_with_history() if k not in current])
+        finally:
+            store.close()
+        return out
+
+    def item_detail(self, key: str, days: int | None) -> dict:
+        cfg = self.cfg()
+        item = next((i for i in cfg.items if i.key == key), None)
+        store = self.store(cfg)
+        try:
+            settings = dict(store.watch_items()).get(key)
+            meta = store.conn.execute("SELECT * FROM item_meta WHERE item_key=?", (key,)).fetchone()
+            if item is None and meta is None and not store.runs(key):
+                raise ApiError(404, "no such item")
+            name = item.name if item else (meta["name"] if meta else key)
+            since = datetime.now(timezone.utc) - timedelta(days=days) if days else None
+            runs = [_row(r) for r in store.runs(key, since=since)]
+            last_ok = store.conn.execute(
+                "SELECT * FROM runs WHERE item_key=? AND error IS NULL ORDER BY id DESC LIMIT 1", (key,)
+            ).fetchone()
+            latest_ts = last_ok["ts"] if last_ok else None
+            outliers = []
+            if last_ok:
+                outliers = [_row(r) for r in store.conn.execute(
+                    "SELECT c.*, l.title, l.url, l.image_url, l.condition, l.price, l.shipping, l.seller_score,"
+                    " l.seller_pct, l.first_seen, l.first_total FROM candidates c"
+                    " LEFT JOIN listings l ON l.item_key=c.item_key AND l.item_id=c.item_id"
+                    " WHERE c.run_id=? ORDER BY c.pct_below DESC", (last_ok["id"],))]
+            cheapest = [_row(r) for r in store.conn.execute(
+                "SELECT * FROM listings WHERE item_key=? AND gone_at IS NULL AND COALESCE(status,'clean')='clean'"
+                " AND last_seen=? ORDER BY last_total LIMIT 25", (key, latest_ts))] if latest_ts else []
+            sold = [_row(r) for r in store.conn.execute(
+                "SELECT * FROM listings WHERE item_key=? AND gone_at IS NOT NULL AND gone_reason IS NULL"
+                " ORDER BY gone_at DESC LIMIT 40", (key,))]
+            excluded = [_row(r) for r in store.conn.execute(
+                "SELECT * FROM listings WHERE item_key=? AND status='excluded' AND last_seen=?"
+                " ORDER BY last_total LIMIT 150", (key, latest_ts))] if latest_ts else []
+            drops = [_row(r) for r in store.conn.execute(
+                "SELECT * FROM listings WHERE item_key=? AND gone_at IS NULL AND COALESCE(status,'clean')='clean'"
+                " AND last_seen=? AND first_total > last_total ORDER BY (first_total - last_total) / first_total DESC"
+                " LIMIT 15", (key, latest_ts))] if latest_ts else []
+            events = [_row(r) for r in store.conn.execute(
+                "SELECT * FROM events WHERE item_key=? ORDER BY ts DESC LIMIT 100", (key,))]
+            alerts = [_row(r) for r in store.conn.execute(
+                "SELECT * FROM alert_log WHERE item_key=? ORDER BY ts DESC LIMIT 100", (key,))]
+            total_runs = store.conn.execute("SELECT COUNT(*) AS n, MIN(ts) AS first FROM runs WHERE item_key=?",
+                                            (key,)).fetchone()
+        finally:
+            store.close()
+        site = EBAY_SITES.get(cfg.marketplace, "www.ebay.com")
+        src = settings or (json.loads(meta["settings"]) if meta else {"name": name, "query": key})
+        try:
+            form = configedit.form_values(cfg.defaults, src)
+        except (TypeError, ValueError):
+            form = None
+        return {
+            "key": key,
+            "name": name,
+            "watched": item is not None,
+            "enabled": item.enabled if item else False,
+            "settings": src,
+            "form": form,
+            "sold_window_days": item.sold_window_days if item else 14,
+            "sold_min_sample": item.sold_min_sample if item else 8,
+            "baseline": item.baseline if item else "auto",
+            "ebay_url": f"https://{site}/sch/i.html?_nkw={quote_plus(src.get('query', ''))}",
+            "runs": runs,
+            "run_count": total_runs["n"],
+            "first_scan": total_runs["first"],
+            "outliers": outliers,
+            "cheapest": cheapest,
+            "sold": sold,
+            "excluded": excluded,
+            "drops": drops,
+            "events": events,
+            "alerts": alerts,
+            "currency": cfg.currency,
+        }
+
+    def listing_detail(self, key: str, item_id: str) -> dict:
+        cfg = self.cfg()
+        store = self.store(cfg)
+        try:
+            row = store.conn.execute("SELECT * FROM listings WHERE item_key=? AND item_id=?", (key, item_id)).fetchone()
+            if not row:
+                raise ApiError(404, "no such listing")
+            hist = [_row(r) for r in store.conn.execute(
+                "SELECT ts, total FROM price_history WHERE item_key=? AND item_id=? ORDER BY ts", (key, item_id))]
+        finally:
+            store.close()
+        return {"listing": _row(row), "history": hist}
+
+    def alerts(self) -> dict:
+        cfg = self.cfg(required=False)
+        store = self.store(cfg)
+        try:
+            names = {k: s.get("name", k) for k, s in store.watch_items()}
+            names.update({r["item_key"]: r["name"] for r in store.conn.execute("SELECT item_key, name FROM item_meta")
+                          if r["item_key"] not in names})
+            rows = [_row(r) for r in store.conn.execute("SELECT * FROM alert_log ORDER BY ts DESC LIMIT 300")]
+        finally:
+            store.close()
+        for r in rows:
+            r["item_name"] = names.get(r["item_key"], r["item_key"])
+        return {"alerts": rows, "currency": cfg.currency if cfg else "USD"}
+
+    def archived(self) -> dict:
+        cfg = self.cfg(required=False)
+        store = self.store(cfg)
+        out = []
+        try:
+            current = {i.key for i in (cfg.items if cfg else [])}
+            for key in store.item_keys_with_history():
+                if key in current:
+                    continue
+                meta = store.conn.execute("SELECT * FROM item_meta WHERE item_key=?", (key,)).fetchone()
+                stats = store.conn.execute(
+                    "SELECT COUNT(*) AS n, MIN(ts) AS first, MAX(ts) AS last FROM runs WHERE item_key=?", (key,)
+                ).fetchone()
+                last = store.conn.execute(
+                    "SELECT median FROM runs WHERE item_key=? AND median IS NOT NULL ORDER BY id DESC LIMIT 1", (key,)
+                ).fetchone()
+                out.append({
+                    "key": key,
+                    "name": meta["name"] if meta else key,
+                    "query": json.loads(meta["settings"]).get("query") if meta else None,
+                    "restorable": meta is not None,
+                    "runs": stats["n"], "first": stats["first"], "last": stats["last"],
+                    "last_median": last["median"] if last else None,
+                })
+        finally:
+            store.close()
+        return {"archived": out, "items": [{"key": i.key, "name": i.name} for i in (cfg.items if cfg else [])]}
+
+    def settings(self) -> dict:
+        cfg = self.cfg(required=False)
+        raw_every = self.svc.every
+        if cfg is None:
+            return {"config_error": self.state()["config_error"], "marketplaces": list(MARKETPLACE_CURRENCY)}
+        return {
+            "marketplace": cfg.marketplace,
+            "marketplaces": list(MARKETPLACE_CURRENCY),
+            "client_id": mask(cfg.client_id),
+            "client_id_source": cfg.client_id_source,
+            "client_secret": mask(cfg.client_secret),
+            "client_secret_source": cfg.client_secret_source,
+            "key_problems": credential_problems(cfg),
+            "keys_from_env": "environment" in cfg.client_id_source or "environment" in cfg.client_secret_source,
+            "ship_to_country": cfg.ship_to_country or "",
+            "ship_to_zip": cfg.ship_to_zip or "",
+            "ntfy_topic": cfg.ntfy_topic or "",
+            "ntfy_server": cfg.ntfy_server,
+            "discord": mask(cfg.discord_webhook) if cfg.discord_webhook else "",
+            "scan_every_minutes": cfg.scan_every_minutes,
+            "default_every": raw_every,
+            "password_set": self.password_set(cfg),
+            "password_from_env": bool(cfg.web_password and not cfg.web_password_hash),
+            "defaults": configedit.effective_defaults(cfg.defaults),
+            "config_path": str(self.config_path),
+            "database": cfg.database,
+            "items_source": cfg.items_source,
+        }
+
+    def log_tail(self, lines: int) -> dict:
+        path = self.data_dir / "pricewatch.log"
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(0, 2)
+                size = fh.tell()
+                fh.seek(max(0, size - 400_000))
+                text = fh.read().decode("utf-8", "replace")
+        except OSError:
+            text = ""
+        return {"lines": text.splitlines()[-lines:]}
+
+    def export_csv(self, key: str) -> bytes:
+        cfg = self.cfg()
+        store = self.store(cfg)
+        try:
+            rows = store.runs(key)
+        finally:
+            store.close()
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        cols = ["ts", "total_available", "fetched", "kept", "excluded", "sample_size", "complete", "median", "p10",
+                "p25", "p75", "p90", "min", "max", "sold_n", "sold_median", "sold_p25", "sold_p75", "gone_now",
+                "outliers", "new_alerts", "api_calls", "error"]
+        w.writerow(cols)
+        for r in rows:
+            w.writerow([r[c] if c in r.keys() else "" for c in cols])
+        return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+    # --- write endpoints -------------------------------------------------------------
+
+    def save_item(self, key: str | None, body: dict) -> dict:
+        cfg = self.cfg()
+        store = self.store(cfg)
+        try:
+            before = dict(store.watch_items()).get(key) if key else None
+            new_key, settings = configedit.save_item(store, cfg.defaults, key, body.get("values") or {})
+        except KeyError:
+            raise ApiError(404, "no such item") from None
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+        finally:
+            store.close()
+        if settings.get("enabled", True) and settings != before:
+            self.svc.request_scan([new_key])
+        return {"key": new_key, "settings": settings}
+
+    def set_enabled(self, key: str, enabled: bool) -> dict:
+        cfg = self.cfg()
+        store = self.store(cfg)
+        try:
+            configedit.set_enabled(store, key, enabled)
+        except KeyError:
+            raise ApiError(404, "no such item") from None
+        finally:
+            store.close()
+        if enabled:
+            self.svc.request_scan([key])
+        return {"ok": True}
+
+    def remove_item(self, key: str) -> dict:
+        cfg = self.cfg()
+        store = self.store(cfg)
+        try:
+            configedit.remove_item(store, key)
+        except KeyError:
+            raise ApiError(404, "no such item") from None
+        finally:
+            store.close()
+        return {"ok": True}
+
+    def restore(self, key: str) -> dict:
+        cfg = self.cfg()
+        store = self.store(cfg)
+        try:
+            meta = store.conn.execute("SELECT * FROM item_meta WHERE item_key=?", (key,)).fetchone()
+            if not meta:
+                raise ApiError(404, "no saved settings for this item. Add it again with the same name to reattach its history.")
+            settings = json.loads(meta["settings"])
+            try:
+                new_key = configedit.restore_item(store, cfg.defaults, settings)
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from None
+        finally:
+            store.close()
+        self.svc.request_scan([new_key])
+        return {"key": new_key}
+
+    def merge(self, key: str, into: str) -> dict:
+        cfg = self.cfg()
+        if into not in {i.key for i in cfg.items}:
+            raise ApiError(400, "pick an item you watch")
+        store = self.store(cfg)
+        try:
+            old_name = key
+            meta = store.conn.execute("SELECT name FROM item_meta WHERE item_key=?", (key,)).fetchone()
+            if meta:
+                old_name = meta["name"]
+            store.move_history(key, into)
+            # keep the watched item's own settings snapshot
+            item = next(i for i in cfg.items if i.key == into)
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            store.save_item_meta(into, item.name, asdict(item), now)
+            store.add_event(into, "merge", f"history of '{old_name}' merged in", now)
+        finally:
+            store.close()
+        return {"ok": True}
+
+    def delete_history(self, key: str, body: dict) -> dict:
+        cfg = self.cfg()
+        if key in {i.key for i in cfg.items}:
+            raise ApiError(400, "stop watching the item first")
+        if body.get("confirm") != key:
+            raise ApiError(400, "confirmation missing")
+        store = self.store(cfg)
+        try:
+            store.delete_history(key)
+        finally:
+            store.close()
+        return {"ok": True}
+
+    def save_settings(self, body: dict) -> dict:
+        allowed = {"client_id", "client_secret", "marketplace", "ship_to_zip", "ship_to_country", "ntfy_topic",
+                   "discord_webhook", "scan_every_minutes", "web_password", "defaults"}
+        s = {k: v for k, v in body.items() if k in allowed}
+        if s.get("marketplace") and str(s["marketplace"]).upper() not in MARKETPLACE_CURRENCY:
+            raise ApiError(400, "unknown marketplace")
+        if s.get("defaults"):
+            try:
+                cleaned = {}
+                for k, v in s["defaults"].items():
+                    if k in configedit.LIST_FIELDS:
+                        cleaned[k] = [str(x).strip() for x in (v if isinstance(v, list) else str(v).split(",")) if str(x).strip()]
+                        if k == "condition_ids":
+                            cleaned[k] = [int(x) for x in cleaned[k]]
+                    else:
+                        cleaned[k] = configedit._coerce(k, v)
+                build_item({k: v for k, v in cleaned.items()}, {"name": "x", "query": "x"})
+                s["defaults"] = cleaned
+            except (TypeError, ValueError) as exc:
+                raise ApiError(400, str(exc)) from None
+        if not self.config_path.exists():
+            self.svc.ensure_config()
+        try:
+            configedit.save_settings(self.config_path, s)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+        return {"ok": True}
+
+    def check_keys(self) -> dict:
+        cfg = self.cfg()
+        probs = credential_problems(cfg)
+        if not (cfg.client_id and cfg.client_secret):
+            return {"ok": False, "message": "No keys yet. Paste your App ID and Cert ID above and save.", "problems": probs}
+        try:
+            EbayClient(cfg).token()
+        except EbayAuthError:
+            return {"ok": False, "message": "eBay rejected these keys (invalid_client).", "problems": probs,
+                    "help": [
+                        "Production keyset still disabled: on developer.ebay.com > Application Keys, complete the "
+                        "Marketplace Account Deletion step (the exemption option fits this tool).",
+                        "Wrong value: client_id is the App ID, client_secret is the Cert ID. The Dev ID goes nowhere.",
+                        "Sandbox keys: copy from the Production column.",
+                        "Brand-new keyset: wait a few minutes.",
+                    ]}
+        except (EbayError, OSError) as exc:
+            return {"ok": False, "message": f"Could not reach eBay: {exc}", "problems": probs}
+        return {"ok": True, "message": "eBay accepted your keys.", "problems": probs}
+
+    def test_notify(self) -> dict:
+        cfg = self.cfg()
+        if not (cfg.ntfy_topic or cfg.discord_webhook):
+            raise ApiError(400, "Set an ntfy topic or a Discord webhook first, and save.")
+        errors = notify.send_test(cfg)
+        if errors:
+            return {"ok": False, "message": "; ".join(errors)}
+        return {"ok": True, "message": "Test alert sent. Check your phone."}
+
+    def test_search(self, body: dict) -> dict:
+        cfg = self.cfg()
+        if not (cfg.client_id and cfg.client_secret):
+            raise ApiError(400, "Add your eBay keys in Settings first.")
+        try:
+            settings = configedit.clean_values(cfg.defaults, body.get("values") or {})
+            item = build_item(configedit.item_defaults(cfg.defaults), settings)
+        except (TypeError, ValueError) as exc:
+            raise ApiError(400, str(exc)) from None
+        client = EbayClient(cfg)
+        try:
+            result = client.search(item)
+        except EbayAuthError:
+            raise ApiError(400, "eBay rejected your keys. Check them in Settings.") from None
+        except (EbayError, OSError) as exc:
+            raise ApiError(502, f"eBay search failed: {exc}") from None
+        finally:
+            self.svc.add_calls(client.calls)
+        main_ids = {raw.get("itemId") for raw in result.main}
+        seen = {}
+        for raw in result.main + result.extra:
+            l = normalize(raw, include_shipping=item.include_shipping)
+            if l and l.item_id not in seen:
+                seen[l.item_id] = l
+        flt = ListingFilter(item.require_words, item.all_excludes(), cfg.currency, item.min_price, item.max_price)
+        kept, excluded = [], []
+        for l in seen.values():
+            r = flt.reject_reason(l)
+            (excluded.append((l, r)) if r else kept.append(l))
+        sample = [l for l in kept if l.item_id in main_ids]
+        s = summarize([l.total for l in sample])
+        reasons: dict[str, int] = {}
+        for _, r in excluded:
+            reasons[r] = reasons.get(r, 0) + 1
+        pages_needed = max(1, math.ceil(result.total / 200))
+
+        def li(l, reason=None):
+            d = {"title": l.title, "total": l.total, "url": l.url, "image_url": l.image_url, "condition": l.condition}
+            if reason:
+                d["reason"] = reason
+            return d
+
+        return {
+            "total": result.total,
+            "fetched": len(seen),
+            "complete": result.complete,
+            "kept": len(kept),
+            "sample": len(sample),
+            "excluded": len(excluded),
+            "reasons": sorted(reasons.items(), key=lambda x: -x[1]),
+            "summary": asdict(s) if s else None,
+            "cheapest": [li(l) for l in sorted(kept, key=lambda l: l.total)[:12]],
+            "excluded_examples": [li(l, r) for l, r in sorted(excluded, key=lambda x: x[0].total)[:15]],
+            "calls": client.calls,
+            "pages_needed": min(pages_needed, 50),
+            "max_pages": item.max_pages,
+            "calls_per_day": round(min(pages_needed, item.max_pages) * 1440 / max(1, self.svc.interval_minutes())),
+            "min_sample": item.min_sample,
+            "currency": cfg.currency,
+        }
+
+
+ROUTES: list[tuple[str, re.Pattern, str]] = []
+
+
+def route(method: str, pattern: str):
+    def deco(fn):
+        ROUTES.append((method, re.compile("^" + pattern + "$"), fn.__name__))
+        return fn
+    return deco
+
+
+class Handler(BaseHTTPRequestHandler):
+    app: App
+    server_version = "pricewatch"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):  # keep docker logs for scans, not page loads
+        pass
+
+    # --- plumbing ----------------------------------------------------------------
+
+    def _send(self, status: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'; "
+            "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        )
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, status: int, data: Any, extra: dict | None = None) -> None:
+        self._send(status, json.dumps(data, default=str).encode(), "application/json; charset=utf-8", extra)
+
+    def _body(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 1_000_000:
+            raise ApiError(413, "request too large")
+        raw = self.rfile.read(n) if n else b"{}"
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:
+            raise ApiError(400, "bad JSON") from None
+        if not isinstance(data, dict):
+            raise ApiError(400, "bad JSON")
+        return data
+
+    def _cookie(self, name: str) -> str | None:
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == name:
+                return v
+        return None
+
+    def _authed(self, cfg) -> bool:
+        return not self.app.password_set(cfg) or self.app.cookie_ok(self._cookie("pw_session"))
+
+    def _static(self, path: str) -> None:
+        name = "index.html" if path in ("/", "/index.html") else path[len("/static/"):]
+        f = (STATIC / name).resolve()
+        if STATIC.resolve() not in f.parents or not f.is_file():
+            self._json(404, {"error": "not found"})
+            return
+        ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript",):
+            ctype += "; charset=utf-8"
+        self._send(200, f.read_bytes(), ctype)
+
+    def _dispatch(self, method: str) -> None:
+        url = urlparse(self.path)
+        path = url.path
+        q = {k: v[-1] for k, v in parse_qs(url.query).items()}
+        try:
+            if method in ("GET", "HEAD") and (path in ("/", "/index.html") or path.startswith("/static/")):
+                self._static(path)
+                return
+            if not path.startswith("/api/"):
+                self._json(404, {"error": "not found"})
+                return
+            if method not in ("GET", "HEAD") and self.headers.get("X-Pricewatch") != "1":
+                raise ApiError(403, "missing X-Pricewatch header")
+            cfg = self.app.cfg(required=False)
+            if path == "/api/login" and method == "POST":
+                body = self._body()
+                ok = configedit.check_password(str(body.get("password") or ""),
+                                               cfg.web_password_hash if cfg else None,
+                                               cfg.web_password if cfg else None)
+                if not ok:
+                    time.sleep(1)
+                    raise ApiError(401, "wrong password")
+                self._json(200, {"ok": True}, {
+                    "Set-Cookie": f"pw_session={self.app.make_cookie()}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_DAYS * 86400}"})
+                return
+            if path == "/api/logout" and method == "POST":
+                self._json(200, {"ok": True}, {"Set-Cookie": "pw_session=; Path=/; Max-Age=0"})
+                return
+            if not self._authed(cfg):
+                raise ApiError(401, "login required")
+            for m, rx, fn in ROUTES:
+                if m == method or (m == "GET" and method == "HEAD"):
+                    match = rx.match(path)
+                    if match:
+                        getattr(self, fn)(q, *match.groups())
+                        return
+            raise ApiError(404, "not found")
+        except ApiError as exc:
+            self._json(exc.status, {"error": exc.message})
+        except Exception as exc:  # report, never crash the server thread
+            print(f"web error on {method} {path}: {type(exc).__name__}: {exc}")
+            self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_HEAD(self):
+        self._dispatch("HEAD")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def do_PUT(self):
+        self._dispatch("PUT")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
+    # --- routes --------------------------------------------------------------------
+
+    @route("GET", r"/api/state")
+    def r_state(self, q):
+        self._json(200, self.app.state())
+
+    @route("GET", r"/api/items/([a-z0-9-]+)")
+    def r_item(self, q, key):
+        days = q.get("days")
+        self._json(200, self.app.item_detail(key, int(days) if days and days.isdigit() else None))
+
+    @route("GET", r"/api/items/([a-z0-9-]+)/listings/([^/]+)")
+    def r_listing(self, q, key, item_id):
+        self._json(200, self.app.listing_detail(key, item_id))
+
+    @route("GET", r"/api/items/([a-z0-9-]+)/export\.csv")
+    def r_export(self, q, key):
+        self._send(200, self.app.export_csv(key), "text/csv; charset=utf-8",
+                   {"Content-Disposition": f'attachment; filename="pricewatch-{key}.csv"'})
+
+    @route("GET", r"/api/alerts")
+    def r_alerts(self, q):
+        self._json(200, self.app.alerts())
+
+    @route("GET", r"/api/archived")
+    def r_archived(self, q):
+        self._json(200, self.app.archived())
+
+    @route("GET", r"/api/settings")
+    def r_settings(self, q):
+        self._json(200, self.app.settings())
+
+    @route("GET", r"/api/log")
+    def r_log(self, q):
+        n = q.get("lines", "400")
+        self._json(200, self.app.log_tail(min(5000, int(n) if n.isdigit() else 400)))
+
+    @route("POST", r"/api/items")
+    def r_create(self, q):
+        self._json(200, self.app.save_item(None, self._body()))
+
+    @route("PUT", r"/api/items/([a-z0-9-]+)")
+    def r_update(self, q, key):
+        self._json(200, self.app.save_item(key, self._body()))
+
+    @route("POST", r"/api/items/([a-z0-9-]+)/enabled")
+    def r_enabled(self, q, key):
+        self._json(200, self.app.set_enabled(key, bool(self._body().get("enabled"))))
+
+    @route("POST", r"/api/items/([a-z0-9-]+)/scan")
+    def r_scan_item(self, q, key):
+        self.app.svc.request_scan([key])
+        self._json(200, {"ok": True})
+
+    @route("DELETE", r"/api/items/([a-z0-9-]+)")
+    def r_delete(self, q, key):
+        self._json(200, self.app.remove_item(key))
+
+    @route("POST", r"/api/scan")
+    def r_scan(self, q):
+        self.app.svc.request_scan(None)
+        self._json(200, {"ok": True})
+
+    @route("POST", r"/api/archived/([a-z0-9-]+)/restore")
+    def r_restore(self, q, key):
+        self._json(200, self.app.restore(key))
+
+    @route("POST", r"/api/archived/([a-z0-9-]+)/merge")
+    def r_merge(self, q, key):
+        self._json(200, self.app.merge(key, str(self._body().get("into") or "")))
+
+    @route("DELETE", r"/api/archived/([a-z0-9-]+)")
+    def r_purge(self, q, key):
+        self._json(200, self.app.delete_history(key, self._body()))
+
+    @route("POST", r"/api/settings")
+    def r_save_settings(self, q):
+        self._json(200, self.app.save_settings(self._body()))
+
+    @route("POST", r"/api/check-keys")
+    def r_check(self, q):
+        self._json(200, self.app.check_keys())
+
+    @route("POST", r"/api/test-notify")
+    def r_test_notify(self, q):
+        self._json(200, self.app.test_notify())
+
+    @route("POST", r"/api/test-search")
+    def r_test_search(self, q):
+        self._json(200, self.app.test_search(self._body()))
+
+
+def make_server(svc, host: str, port: int) -> ThreadingHTTPServer:
+    handler = type("BoundHandler", (Handler,), {"app": App(svc)})
+    server = ThreadingHTTPServer((host, port), handler)
+    server.daemon_threads = True
+    return server
+
+
+def start_web(svc, host: str, port: int) -> str:
+    server = make_server(svc, host, port)
+    threading.Thread(target=server.serve_forever, name="pricewatch-web", daemon=True).start()
+    shown = "localhost" if host in ("0.0.0.0", "127.0.0.1", "::") else host
+    return f"http://{shown}:{port}"
