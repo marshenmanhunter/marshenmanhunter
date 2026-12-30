@@ -968,7 +968,7 @@ class UpdaterTest(unittest.TestCase):
                 st = u.status()
                 self.assertTrue(st["available"])
                 self.assertFalse(st["can_install"])
-                self.assertIn("docker.sock", st["why_not"])
+                self.assertIn("no Docker access", st["why_not"])
                 self.assertIn("docker compose pull", st["ssh_command"])
                 with self.assertRaises(updater.UpdateError):
                     u.install()
