@@ -349,7 +349,17 @@ Click **+ Add item**. Type a name and the search words, tick the conditions, and
 Your price history and keys carry over. On the first start, the app moves the items list out of config.yaml and into the web page, and keeps the old file as `config.yaml.bak`.
 
 1. Open the app's settings in ZimaOS and add the port: host `8399`, container `8399`, TCP. Or remove the app and import the new compose file above. Your data in `AppData/pricewatch` stays either way.
-2. Update the app to the latest image (the app's update option, or `docker pull ghcr.io/marshenmanhunter/pricewatch:latest` then restart it).
+2. Get the newest image. See [Update to a newer version](#update-to-a-newer-version).
+
+### Update to a newer version
+
+Over SSH on the NAS, run:
+
+```bash
+cd /var/lib/casaos/apps/pricewatch && sudo docker compose pull && sudo docker compose up -d
+```
+
+`pull` downloads the new image, and `up -d` swaps the container to it. A plain restart keeps running the old image, so it does not update anything. If that folder does not exist on your ZimaOS version, run `ls /var/lib/casaos/apps` to find the app's folder. Your items, history and keys live in `AppData/pricewatch` and stay put.
 
 ### What the web page does
 
