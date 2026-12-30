@@ -97,6 +97,7 @@ class ItemConfig:
     sold_window_days: int = 14
     sold_min_sample: int = 8
     notify_suspicious: bool = False
+    check_stock: bool = True  # look up stock of deal candidates and skip sold-out ones (1 API call per 20)
 
     @property
     def key(self) -> str:

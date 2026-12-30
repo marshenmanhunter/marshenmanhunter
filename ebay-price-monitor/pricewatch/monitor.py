@@ -14,6 +14,12 @@ from .stats import Summary, robust_z, summarize
 from .store import GONE_SEARCH_CHANGED, Store
 
 
+STOCK_CHECK_MAX = 40  # deal candidates checked per scan: at most 2 extra API calls
+
+OUT_OF_STOCK = "out of stock"
+ENDED = "listing ended"
+
+
 class Source(Protocol):
     def search(self, item: ItemConfig) -> SearchResult: ...
 
@@ -51,6 +57,7 @@ class ItemReport:
     api_calls: int | None = None
     duration_s: float = 0.0
     run_id: int | None = None
+    unbuyable: int = 0  # cheap listings skipped because they are sold out or ended
     warnings: list[str] = field(default_factory=list)
 
 
@@ -94,6 +101,40 @@ def classify(listing: Listing, base: Summary, label: str, item: ItemConfig) -> C
     if item.include_shipping and listing.shipping is None:
         flags.append("shipping not included (calculated at checkout)")
     return Candidate(listing, kind, pct, z, base.median, label, flags)
+
+
+def _drop_unbuyable(rep: "ItemReport", source, store: Store, item: ItemConfig, now: datetime) -> None:
+    """Search can return sold-out listings. Check stock on deal candidates and move the ones you
+    cannot buy to the filtered list, so they never alert and never count as sales."""
+    ids = [c.listing.item_id for c in rep.candidates[:STOCK_CHECK_MAX]]
+    try:
+        stock = source.availability(ids)
+    except Exception as exc:  # a failed check must never block a real deal alert
+        rep.warnings.append(f"stock check failed, deals were not checked for stock: {exc}")
+        return
+    bad: dict[str, str] = {}
+    for iid in ids:
+        info = stock.get(iid)
+        if not info:
+            continue
+        if info.get("ended"):
+            bad[iid] = ENDED
+        elif info.get("status") == "OUT_OF_STOCK":
+            bad[iid] = OUT_OF_STOCK
+    for c in rep.candidates:
+        info = stock.get(c.listing.item_id) or {}
+        if c.listing.item_id not in bad and info.get("status") == "LIMITED_STOCK" and info.get("qty"):
+            c.flags.append(f"only {info['qty']} left")
+    if not bad:
+        return
+    pairs = [(c.listing, bad[c.listing.item_id]) for c in rep.candidates if c.listing.item_id in bad]
+    rep.candidates = [c for c in rep.candidates if c.listing.item_id not in bad]
+    rep.kept = [l for l in rep.kept if l.item_id not in bad]
+    rep.excluded.extend(pairs)
+    rep.unbuyable = len(pairs)
+    store.mark_filtered(item.key, pairs, now)  # a sold-out listing that later vanishes is not a sale we saw
+    store.upsert_excluded(item.key, pairs, now)
+    rep.warnings.append(f"skipped {len(pairs)} cheap listing(s) that are sold out or ended.")
 
 
 def run_item(
@@ -170,6 +211,8 @@ def run_item(
             if cand:
                 rep.candidates.append(cand)
         rep.candidates.sort(key=lambda c: c.pct_below, reverse=True)
+        if rep.candidates and item.check_stock and hasattr(source, "availability"):
+            _drop_unbuyable(rep, source, store, item, now)
         if alerts_ok:
             for cand in rep.candidates:
                 if store.should_alert(item.key, cand.listing.item_id, cand.kind, cand.listing.total, now):

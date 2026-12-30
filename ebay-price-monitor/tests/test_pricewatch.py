@@ -1048,3 +1048,101 @@ class WebAlertsAndUpdatesTest(WebApiTest):
         self.assertEqual(self.call("POST", "/api/update/check")[0], 400)
         code, st = self.call("GET", "/api/state")
         self.assertIsNone(st["update"])
+
+
+class StockCheckTest(unittest.TestCase):
+    def test_client_reads_stock_20_per_call(self):
+        class S(FakeSession):
+            def get(self, url, headers=None, params=None, timeout=None):
+                self.gets.append((url, dict(params)))
+                ids = params["item_ids"].split(",")
+                items = []
+                for iid in ids:
+                    n = int(iid.split("|")[1])
+                    if n == 0:
+                        est = [{"estimatedAvailabilityStatus": "OUT_OF_STOCK", "estimatedAvailableQuantity": 0}]
+                    elif n == 1:
+                        est = [{"estimatedAvailabilityStatus": "LIMITED_STOCK", "estimatedAvailableQuantity": 1}]
+                    elif n == 2:
+                        items.append({"itemId": iid, "itemEndDate": "2020-01-01T00:00:00.000Z",
+                                      "estimatedAvailabilities": [{"estimatedAvailabilityStatus": "IN_STOCK"}]})
+                        continue
+                    elif n == 3:
+                        continue  # eBay says nothing about this one
+                    else:
+                        est = [{"estimatedAvailabilityStatus": "IN_STOCK", "estimatedAvailableQuantity": 4}]
+                    items.append({"itemId": iid, "estimatedAvailabilities": est})
+                return FakeResp(200, {"items": items})
+
+        cfg = AppConfig(items=[], client_id="a", client_secret="b")
+        sess = S(0)
+        client = EbayClient(cfg, session=sess)
+        ids = [f"v1|{i}|0" for i in range(25)]
+        got = client.availability(ids)
+        self.assertEqual(client.calls, 2)  # 20 + 5
+        self.assertTrue(sess.gets[0][0].endswith("/buy/browse/v1/item/"))
+        self.assertEqual(got["v1|0|0"]["status"], "OUT_OF_STOCK")
+        self.assertEqual((got["v1|1|0"]["status"], got["v1|1|0"]["qty"]), ("LIMITED_STOCK", 1))
+        self.assertTrue(got["v1|2|0"]["ended"])
+        self.assertNotIn("v1|3|0", got)
+        self.assertEqual(got["v1|4|0"]["status"], "IN_STOCK")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(os.path.join(self.tmp.name, "t.db"))
+        self.item = build_item({}, {"name": "Deck", "query": "steam deck oled", "require_words": ["oled"], "baseline": "asking"})
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def source(self, stock=None, fail=False):
+        src = FakeSource()
+        src.listings = [raw(i, 500 + i) for i in range(30)] + [raw(90, 250), raw(91, 260), raw(92, 270)]
+        src.checked = []
+
+        def availability(ids):
+            src.checked.append(list(ids))
+            if fail:
+                raise RuntimeError("stock check failed (403)")
+            return stock or {}
+        src.availability = availability
+        return src
+
+    def test_sold_out_deal_is_skipped_and_not_counted_as_sold(self):
+        src = self.source({"v1|90|0": {"status": "OUT_OF_STOCK", "qty": 0, "ended": False},
+                           "v1|91|0": {"status": "LIMITED_STOCK", "qty": 1, "ended": False},
+                           "v1|92|0": {"status": "IN_STOCK", "qty": 3, "ended": True}})
+        rep = run_item(self.item, src, self.store, T0, "USD")
+        self.assertEqual(sorted(src.checked[0]), ["v1|90|0", "v1|91|0", "v1|92|0"])  # only the deals
+        self.assertEqual([c.listing.item_id for c in rep.new_alerts], ["v1|91|0"])
+        self.assertIn("only 1 left", rep.new_alerts[0].flags)
+        self.assertEqual(rep.unbuyable, 2)
+        reasons = {l.item_id: r for l, r in rep.excluded}
+        self.assertEqual((reasons["v1|90|0"], reasons["v1|92|0"]), ("out of stock", "listing ended"))
+        row = self.store.conn.execute("SELECT status, exclude_reason FROM listings WHERE item_id='v1|90|0'").fetchone()
+        self.assertEqual((row["status"], row["exclude_reason"]), ("excluded", "out of stock"))
+        # it vanishes later: not a sale
+        src.listings = [l for l in src.listings if l["itemId"] != "v1|90|0"]
+        run_item(self.item, src, self.store, T0 + timedelta(hours=1), "USD")
+        self.assertNotIn(250, self.store.gone_totals("deck", T0 - timedelta(days=1)))
+
+    def test_back_in_stock_comes_back(self):
+        src = self.source({"v1|90|0": {"status": "OUT_OF_STOCK", "qty": 0, "ended": False}})
+        run_item(self.item, src, self.store, T0, "USD")
+        src.availability = lambda ids: {}
+        rep = run_item(self.item, src, self.store, T0 + timedelta(hours=1), "USD")
+        self.assertIn("v1|90|0", [c.listing.item_id for c in rep.candidates])
+
+    def test_failed_check_never_blocks_alerts(self):
+        rep = run_item(self.item, self.source(fail=True), self.store, T0, "USD")
+        self.assertEqual(len(rep.new_alerts), 3)
+        self.assertTrue(any("stock check failed" in w for w in rep.warnings))
+
+    def test_switch_off(self):
+        item = build_item({}, {"name": "Deck", "query": "steam deck oled", "require_words": ["oled"], "baseline": "asking",
+                               "check_stock": False})
+        src = self.source({"v1|90|0": {"status": "OUT_OF_STOCK", "qty": 0, "ended": False}})
+        rep = run_item(item, src, self.store, T0, "USD")
+        self.assertEqual(src.checked, [])
+        self.assertEqual(len(rep.new_alerts), 3)

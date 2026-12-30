@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import time
+from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
@@ -55,6 +56,7 @@ class EbayClient:
         host = "api.sandbox.ebay.com" if cfg.sandbox else "api.ebay.com"
         self.token_url = f"https://{host}/identity/v1/oauth2/token"
         self.search_url = f"https://{host}/buy/browse/v1/item_summary/search"
+        self.items_url = f"https://{host}/buy/browse/v1/item/"
         self.cfg = cfg
         self.session = session or requests.Session()
         self._token: str | None = None
@@ -125,8 +127,11 @@ class EbayClient:
         if sort:
             params["sort"] = sort
 
+        return self._get(self.search_url, params, f"search for '{item.query}'")
+
+    def _get(self, url: str, params: dict[str, Any], what: str) -> dict[str, Any]:
         for attempt in range(4):
-            resp = self.session.get(self.search_url, headers=self._headers(), params=params, timeout=30)
+            resp = self.session.get(url, headers=self._headers(), params=params, timeout=30)
             self.calls += 1
             if resp.status_code == 200:
                 return resp.json()
@@ -136,8 +141,34 @@ class EbayClient:
             if resp.status_code in RETRY_STATUS and attempt < 3:
                 time.sleep(2 ** (attempt + 1))
                 continue
-            raise EbayError(f"search failed ({resp.status_code}) for '{item.query}': {resp.text[:300]}")
-        raise EbayError(f"search failed for '{item.query}' after retries")
+            raise EbayError(f"{what} failed ({resp.status_code}): {resp.text[:300]}")
+        raise EbayError(f"{what} failed after retries")
+
+    def availability(self, item_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Stock for listings, 20 per API call: {item_id: {"status", "qty", "ended"}}.
+
+        Search results can include sold-out listings. eBay's item lookup reports stock as
+        IN_STOCK, LIMITED_STOCK or OUT_OF_STOCK. Listings it says nothing about are left out."""
+        out: dict[str, dict[str, Any]] = {}
+        now = time.time()
+        for i in range(0, len(item_ids), 20):
+            batch = item_ids[i:i + 20]
+            data = self._get(self.items_url, {"item_ids": ",".join(batch)}, "stock check")
+            for it in data.get("items") or []:
+                est = it.get("estimatedAvailabilities") or []
+                statuses = {e.get("estimatedAvailabilityStatus") for e in est} - {None}
+                qtys = [e["estimatedAvailableQuantity"] for e in est if isinstance(e.get("estimatedAvailableQuantity"), int)]
+                ended = False
+                end = it.get("itemEndDate")
+                if end:
+                    try:
+                        ended = datetime.fromisoformat(end.replace("Z", "+00:00")).timestamp() < now
+                    except ValueError:
+                        pass
+                status = "OUT_OF_STOCK" if (statuses and statuses <= {"OUT_OF_STOCK"}) or (qtys and max(qtys) <= 0) else \
+                    ("LIMITED_STOCK" if "LIMITED_STOCK" in statuses else ("IN_STOCK" if statuses else None))
+                out[it.get("itemId")] = {"status": status, "qty": max(qtys) if qtys else None, "ended": ended}
+        return out
 
     def search(self, item: ItemConfig) -> SearchResult:
         main: dict[str, dict[str, Any]] = {}

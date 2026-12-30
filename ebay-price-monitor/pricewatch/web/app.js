@@ -659,6 +659,7 @@ async function pageForm(app, key) {
   chk("include_shipping", form.include_shipping !== false);
   chk("use_builtin_excludes", form.use_builtin_excludes !== false);
   chk("notify_suspicious", !!form.notify_suspicious);
+  chk("check_stock", form.check_stock !== false);
   const radio = (val, title, text) => h("label", { class: "radio-card" },
     h("input", { type: "radio", name: "baseline", value: val, checked: (form.baseline || "auto") === val }), h("span", {}, h("b", {}, title), h("span", { class: "hint" }, text)));
 
@@ -684,6 +685,7 @@ async function pageForm(app, key) {
       baseline: (app.querySelector("input[name=baseline]:checked") || {}).value || "auto",
       include_shipping: f.include_shipping.checked, use_builtin_excludes: f.use_builtin_excludes.checked,
       notify_suspicious: f.notify_suspicious.checked,
+      check_stock: f.check_stock.checked,
     };
   }
 
@@ -721,6 +723,8 @@ async function pageForm(app, key) {
     radio("asking", "Alert right away", "Compare against asking prices from day one. Expect more alerts, some of them only cheap compared to overpriced listings."),
     h("div", { class: "row" }, field("Deal threshold (% below market)", f.deal_pct, "20 means alert at 20% or more below the median.")),
     h("div", { class: "field" }, h("label", { class: "inline" }, f.notify_suspicious, "Also push \u201ccheck carefully\u201d listings (new sellers, too good to be true, auctions)")),
+    h("div", { class: "field" }, h("label", { class: "inline" }, f.check_stock, "Skip sold-out listings"),
+      h("div", { class: "hint" }, "eBay search sometimes shows listings that are out of stock. pricewatch checks the stock of every possible deal before alerting, at 1 API call per 20 deals.")),
     h("details", { class: "adv" }, h("summary", {}, "Advanced"),
       h("div", { class: "row" }, field("Pages to fetch", f.max_pages, "200 listings per page, 1 API call each. Raise it when a scan says only part was fetched."), field("eBay category ID", f.category_id, "From an eBay category page URL.")),
       h("div", { class: "row" }, field("Item location country", f.item_location_country), field("Minimum listings for stats", f.min_sample)),

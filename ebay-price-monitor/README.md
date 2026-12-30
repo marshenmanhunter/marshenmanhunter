@@ -577,6 +577,8 @@ A listing is a **deal** when all of these hold:
 
 Anything failing the seller or "too cheap" rules becomes **check carefully**. It shows in the scan output and only gets pushed when `notify_suspicious: true`. Each listing alerts once, then again only if its price drops another 3%.
 
+
+**Sold-out listings.** eBay search sometimes returns listings that are out of stock. Before alerting, pricewatch looks up the stock of every possible deal (1 API call per 20 deals, at most 2 per scan). Sold-out and ended listings move to the item's Filtered out tab, never alert, and never count as sales. A deal with little stock gets an "only 1 left" note. If the lookup fails, alerts still go out and the scan says the stock check failed. Turn it off per item under Edit > "Skip sold-out listings".
 ## Tuning
 
 - **No alerts ever:** check for "learning" or "only N were fetched" warnings in `run` output. Narrow the query, add `min_price`/`max_price`, or raise `max_pages`.
