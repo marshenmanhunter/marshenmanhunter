@@ -6,6 +6,7 @@ Unlike `loop`, `serve` never exits on a setup problem. It:
 - moves the items list from config.yaml into the database once, so the web page owns it
 - re-reads config.yaml before every scan, and rescans as soon as the keys or defaults change
 - scans a new or edited item right away, without rescanning everything
+- gives each item its own schedule: the global interval, or the item's own "scan every"
 - keeps going through bad keys, network errors and eBay outages, logging each problem once
 - writes everything to the screen (docker logs) and to pricewatch.log in the data folder,
   rotating the log at 5 MB so it never fills the disk
@@ -126,6 +127,8 @@ class Service:
         self.next_full_at: float | None = None
         self.started = time.time()
         self.extra_calls: dict[str, int] = {}  # test searches, by UTC date
+        self.last_scanned: dict[str, float] = {}  # item key -> time.time() of its last scan
+        self._seeded = False
 
     # --- messages -------------------------------------------------------------
 
@@ -139,6 +142,35 @@ class Service:
         if self.cfg and self.cfg.scan_every_minutes:
             return self.cfg.scan_every_minutes
         return self.every
+
+    def item_interval(self, item) -> int:
+        """Seconds between scans of this item."""
+        return (item.scan_every_minutes or self.interval_minutes()) * 60
+
+    def next_due(self, item) -> float:
+        return self.last_scanned.get(item.key, 0.0) + self.item_interval(item)
+
+    def seconds_to_next(self, cfg: AppConfig | None = None) -> int:
+        cfg = cfg or self.cfg
+        items = [i for i in (cfg.items if cfg else []) if i.enabled]
+        if not items:
+            return self.interval_minutes() * 60
+        return max(1, round(min(self.next_due(i) for i in items) - time.time()))
+
+    def _seed(self, cfg: AppConfig) -> None:
+        """After a restart, pick up each item's schedule from its last scan in the database."""
+        if self._seeded:
+            return
+        self._seeded = True
+        store = Store(cfg.database)
+        try:
+            for r in store.conn.execute("SELECT item_key, MAX(ts) AS ts FROM runs GROUP BY item_key"):
+                try:
+                    self.last_scanned.setdefault(r["item_key"], datetime.fromisoformat(r["ts"]).timestamp())
+                except (TypeError, ValueError):
+                    pass
+        finally:
+            store.close()
 
     def add_calls(self, n: int) -> None:
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -200,12 +232,14 @@ class Service:
             return None
         self.snapshot = _read_raw(self.config_path)
         self.cfg = cfg
+        self._seed(cfg)
         return cfg
 
     # --- one scan ---------------------------------------------------------------
 
-    def scan_once(self, keys: set[str] | None = None) -> int:
-        """Scan every enabled item, or only `keys`. Returns seconds to wait before the next full scan."""
+    def scan_once(self, keys: set[str] | None = None, due: bool = False) -> int:
+        """Scan every enabled item (keys None), or `keys` plus, with due=True, every item whose
+        schedule says it is time. Returns seconds until the next item is due."""
         if not self.ensure_config():
             self.problem = "waiting for eBay keys"
             return SETUP_RETRY_SECONDS
@@ -237,14 +271,15 @@ class Service:
         self.setup_ok = True
         self.problem = None
         self.last_status = None  # setup is fine; future setup problems print again
+        now_t = time.time()
         if keys is None:
             todo = [i for i in cfg.items if i.enabled]
         else:
-            todo = [i for i in cfg.items if i.key in keys]
+            todo = [i for i in cfg.items if i.key in keys or (due and i.enabled and now_t >= self.next_due(i))]
         if not todo:
-            if keys is None:
+            if not cfg.items:
                 self.status("no items to watch yet. Add one on the web page.")
-            return self.interval_minutes() * 60
+            return self.seconds_to_next(cfg)
 
         self.phase = "scanning"
         store = Store(cfg.database)
@@ -253,6 +288,7 @@ class Service:
                 if self.stopping:
                     break
                 self.current_item = item.name
+                self.last_scanned[item.key] = time.time()
                 now = datetime.now(timezone.utc).replace(microsecond=0)
                 before = client.calls
                 try:
@@ -270,12 +306,10 @@ class Service:
             store.close()
             self.current_item = None
             self.phase = "idle"
-        every = self.interval_minutes()
-        if keys is None:
-            print(f"[{_stamp()}] scan done. eBay API calls: {client.calls}. Next scan in {every} min.\n")
-        else:
-            print(f"[{_stamp()}] scanned {', '.join(i.name for i in todo)}. eBay API calls: {client.calls}.\n")
-        return every * 60
+        wait = self.seconds_to_next(cfg)
+        names = "every item" if len(todo) == len([i for i in cfg.items if i.enabled]) else ", ".join(i.name for i in todo)
+        print(f"[{_stamp()}] scan done: {names}. eBay API calls: {client.calls}. Next scan in {max(1, round(wait / 60))} min.\n")
+        return wait
 
     # --- config changes ---------------------------------------------------------
 
@@ -299,10 +333,7 @@ class Service:
             except SystemExit as exc:
                 self.status(f"config problem: {exc}")
                 return
-            every = self.interval_minutes()
-            if self.last_full_end is not None:
-                self.next_full_at = self.last_full_end + every * 60
-            print(f"[{_stamp()}] scan interval is now {every} min.")
+            print(f"[{_stamp()}] scan interval is now {self.interval_minutes()} min.")
             self.wake.set()
             return
         try:
@@ -337,22 +368,20 @@ class Service:
                 log.rotate_if_needed()
             all_, keys = self._take_pending()
             try:
-                if all_ or time.time() >= (self.next_full_at or 0):
+                if all_:
                     delay = self.scan_once(None)
-                    if self.setup_ok:
-                        self.last_full_end = time.time()
-                    self.next_full_at = time.time() + delay
-                elif keys:
-                    delay = self.scan_once(keys)
-                    if not self.setup_ok:
-                        self.next_full_at = time.time() + delay
+                else:
+                    delay = self.scan_once(keys, due=True)
+                if self.setup_ok and all_:
+                    self.last_full_end = time.time()
             except Exception as exc:  # never let one bad scan kill the service
                 self.phase = "idle"
                 self.current_item = None
                 print(f"[{_stamp()}] unexpected error: {type(exc).__name__}: {exc}. Retrying in 5 minutes.")
-                self.next_full_at = time.time() + AUTH_RETRY_SECONDS
+                delay = AUTH_RETRY_SECONDS
+            self.next_full_at = time.time() + delay
             self.phase = "idle" if self.setup_ok else "waiting for setup"
-            self.wait_until(self.next_full_at or time.time() + SETUP_RETRY_SECONDS)
+            self.wait_until(self.next_full_at)
         print(f"[{_stamp()}] stopped.")
         return 0
 

@@ -423,7 +423,9 @@ function itemCard(it) {
       it.outlier_count ? h("span", { class: "badge good" }, it.outlier_count + " below market") : null,
       it.last_error ? h("span", { class: "badge bad", title: it.last_error }, "Last scan failed") : null),
     it.cheapest ? h("div", { class: "small" }, h("span", { class: "muted" }, "Cheapest: "), h("b", { class: "num" }, money(it.cheapest.last_total)), " ", h("span", { class: "muted" }, it.cheapest.title.slice(0, 60))) : null,
-    h("div", { class: "small muted" }, last ? "Scanned " + ago(last.ts) : (it.enabled ? "First scan soon" : "")));
+    h("div", { class: "small muted" }, last ? "Scanned " + ago(last.ts) : (it.enabled ? "First scan soon" : ""),
+      it.enabled && it.next_scan_at ? ", next " + until(it.next_scan_at) : "",
+      it.every ? " (every " + it.every + " min)" : ""));
   return card;
 }
 
@@ -508,7 +510,8 @@ async function pageItem(app, key) {
     h("div", { class: "head" }, h("div", {},
       h("div", { class: "small" }, h("a", { href: "#/" }, "\u2190 All items")),
       h("h1", {}, d.name, " ", d.enabled ? null : h("span", { class: "badge" }, d.watched ? "Paused" : "Archived")),
-      h("div", { class: "muted small" }, "Search \u201c" + (d.settings.query || "") + "\u201d" + (last ? ". Last scan " + ago(last.ts) : ""))), actions),
+      h("div", { class: "muted small" }, "Search \u201c" + (d.settings.query || "") + "\u201d" + (last ? ". Last scan " + ago(last.ts) : "") +
+        (d.enabled ? ". Scans every " + (d.every || d.default_every) + " min" + (d.every ? " (own schedule)" : "") + (d.next_scan_at ? ", next " + until(d.next_scan_at) : "") : ""))), actions),
     warnings.length ? h("div", { class: "stack mb16" }, warnings) : null,
     tiles, chartCard, tabBar, body);
 }
@@ -597,6 +600,8 @@ async function pageForm(app, key) {
   inp("exclude_words", { value: words(form.exclude_words), placeholder: "case, skin, screen protector" });
   inp("min_price", { type: "number", min: 0, step: "any", value: form.min_price ?? "", placeholder: "none" });
   inp("max_price", { type: "number", min: 0, step: "any", value: form.max_price ?? "", placeholder: "none" });
+  const defaultEvery = key ? d.default_every : (STATE ? STATE.interval : 60);
+  inp("scan_every_minutes", { type: "number", min: 1, step: 1, value: form.scan_every_minutes ?? "", placeholder: "default (" + defaultEvery + ")" });
   inp("deal_pct", { type: "number", min: 1, max: 95, step: 1, value: Math.round((form.deal_pct ?? 0.2) * 100) });
   inp("max_pages", { type: "number", min: 1, max: 50, value: form.max_pages ?? 3 });
   inp("category_id", { value: form.category_id || "", placeholder: "optional" });
@@ -633,6 +638,7 @@ async function pageForm(app, key) {
       buying_options: b,
       min_price: num(f.min_price), max_price: num(f.max_price),
       deal_pct: num(f.deal_pct) / 100, suspicious_pct: num(f.suspicious_pct) / 100,
+      scan_every_minutes: num(f.scan_every_minutes),
       max_pages: num(f.max_pages), category_id: f.category_id.value.trim() || null,
       item_location_country: f.item_location_country.value.trim().toUpperCase() || null,
       min_sample: num(f.min_sample), deal_min_z: num(f.deal_min_z),
@@ -671,6 +677,8 @@ async function pageForm(app, key) {
     h("div", { class: "field" }, h("label", {}, "Listing type"), h("div", { class: "checks" }, h("label", {}, boxFixed, "Buy It Now"), h("label", {}, boxAuction, "Auction")),
       h("div", { class: "hint" }, "Auction prices are current bids, not final prices. Leave auctions off unless you want them.")),
     h("div", { class: "row" }, field("Lowest price", f.min_price, "Skips accessories and junk priced far below the real thing."), field("Highest price", f.max_price, "Skips bundles and price typos.")),
+    h("div", { class: "row" }, field("Scan every (minutes)", f.scan_every_minutes,
+      "Blank follows the app's schedule (" + defaultEvery + " min). Shorter catches deals sooner but costs more API calls: Test search shows the daily cost.")),
     h("h2", { class: "mt8" }, "Alerts"),
     radio("auto", "Wait for real sales (recommended)", "Alerts start once " + (form.sold_min_sample || 8) + " listings have vanished between scans. Fewer false alarms, because asking prices run high."),
     radio("asking", "Alert right away", "Compare against asking prices from day one. Expect more alerts, some of them only cheap compared to overpriced listings."),
@@ -705,7 +713,7 @@ function renderPreview(box, r) {
   if (!r.complete) kids.push(h("div", { class: "box warn small" }, "This search matches " + r.total.toLocaleString() + " listings, but " + r.max_pages + " pages fetch " + (r.max_pages * 200) +
     ". Sold tracking needs every listing. Set Pages to fetch to " + r.pages_needed + " (Advanced), or narrow the search."));
   if (sm === null) kids.push(h("div", { class: "box warn small" }, "Fewer than " + r.min_sample + " clean listings. Stats need more. Loosen the filters or broaden the search."));
-  kids.push(h("p", { class: "small muted" }, "This test used " + r.calls + (r.calls === 1 ? " API call." : " API calls.") + " Scanning this item costs about " + r.calls_per_day.toLocaleString() + " calls a day at the current interval."));
+  kids.push(h("p", { class: "small muted" }, "This test used " + r.calls + (r.calls === 1 ? " API call." : " API calls.") + " Scanning this item costs about " + r.calls_per_day.toLocaleString() + " calls a day at this schedule."));
   if (r.reasons.length) kids.push(h("h3", {}, "Filtered out"), h("ul", { class: "reason-list" }, r.reasons.map(([k, n]) => h("li", {}, k + " \u00d7" + n))));
   if (r.cheapest.length) kids.push(h("h3", { class: "mt14" }, "Cheapest clean listings"), ...r.cheapest.map((l) => listingRow(l)));
   if (r.excluded_examples.length) kids.push(h("details", { class: "mt12" }, h("summary", {}, "Examples of filtered-out listings"),

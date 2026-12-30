@@ -71,6 +71,7 @@ class ItemConfig:
     name: str
     query: str
     enabled: bool = True  # false = paused: kept with its history, not scanned
+    scan_every_minutes: int | None = None  # None = the global interval
     # eBay search filters
     buying_options: list[str] = field(default_factory=lambda: ["FIXED_PRICE"])
     condition_ids: list[int] | None = None
@@ -131,6 +132,8 @@ class ItemConfig:
             raise ValueError(f"{self.name}: suspicious_pct must be larger than deal_pct")
         if self.max_pages < 1:
             raise ValueError(f"{self.name}: max_pages must be at least 1")
+        if self.scan_every_minutes is not None and self.scan_every_minutes < 1:
+            raise ValueError(f"{self.name}: scan_every_minutes must be at least 1")
 
 
 ITEM_FIELDS = {f.name for f in fields(ItemConfig)}
@@ -155,6 +158,10 @@ def build_item(defaults: dict[str, Any], raw: dict[str, Any]) -> ItemConfig:
         merged["condition_ids"] = [int(c) for c in merged["condition_ids"]]
     if merged.get("buying_options"):
         merged["buying_options"] = [str(b).upper() for b in merged["buying_options"]]
+    if merged.get("scan_every_minutes") in ("", None):
+        merged.pop("scan_every_minutes", None)
+    else:
+        merged["scan_every_minutes"] = int(merged["scan_every_minutes"])
     if merged.get("category_id") in ("", None):
         merged.pop("category_id", None)
     if merged.get("category_id") is not None:

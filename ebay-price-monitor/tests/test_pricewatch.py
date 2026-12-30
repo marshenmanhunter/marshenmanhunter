@@ -823,3 +823,50 @@ class PartialScanTest(unittest.TestCase):
             finally:
                 service.EbayClient = orig
                 del service.print
+
+
+class PerItemScheduleTest(unittest.TestCase):
+    def test_fast_item_scans_on_its_own_schedule(self):
+        import time as _t
+        from pathlib import Path
+
+        from pricewatch import configedit as ce
+        from pricewatch import service
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "config.yaml").write_text(
+                f"ebay:\n  client_id: {CredentialTest.GOOD_ID}\n  client_secret: {CredentialTest.GOOD_SECRET}\n"
+                "items:\n  - name: Fast\n    query: a\n    scan_every_minutes: 15\n  - name: Slow\n    query: b\n",
+                encoding="utf-8")
+            orig = service.EbayClient
+            service.EbayClient = lambda cfg: EbayClient(cfg, session=FakeSession(total=12))
+            service.print = lambda *a, **k: None
+            try:
+                svc = service.Service(data, 60)
+                wait = svc.scan_once(None)
+                self.assertAlmostEqual(wait, 15 * 60, delta=5)  # the fast item is next
+                # 20 minutes later: only the fast item is due
+                for k in svc.last_scanned:
+                    svc.last_scanned[k] -= 20 * 60
+                svc.scan_once(set(), due=True)
+                store = Store(str(data / "pricewatch.db"))
+                try:
+                    self.assertEqual((len(store.runs("fast")), len(store.runs("slow"))), (2, 1))
+                    # a restart picks the schedule up from the database instead of rescanning everything
+                    svc2 = service.Service(data, 60)
+                    svc2.scan_once(set(), due=True)
+                    self.assertEqual((len(store.runs("fast")), len(store.runs("slow"))), (2, 1))
+                    # set from the web form; blank means "follow the app's schedule"
+                    cfg = load_config(data / "config.yaml")
+                    _, saved = ce.save_item(store, cfg.defaults, "slow", {"name": "Slow", "query": "b", "scan_every_minutes": "30"})
+                    self.assertEqual(saved["scan_every_minutes"], 30)
+                    _, saved = ce.save_item(store, cfg.defaults, "slow", {"name": "Slow", "query": "b", "scan_every_minutes": ""})
+                    self.assertNotIn("scan_every_minutes", saved)
+                    with self.assertRaises(ValueError):
+                        ce.save_item(store, cfg.defaults, "slow", {"name": "Slow", "query": "b", "scan_every_minutes": "0"})
+                finally:
+                    store.close()
+            finally:
+                service.EbayClient = orig
+                del service.print

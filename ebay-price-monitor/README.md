@@ -355,6 +355,7 @@ Your price history and keys carry over. On the first start, the app moves the it
 
 - **Items:** every watched item with its current price, a 30-day trend line, its alert status, and the cheapest listing. Paused items stay listed with their history.
 - **Item page:** a price chart (asking median, the middle half of asking prices, and the likely-sold median), plus tabs for listings below market, the cheapest listings, price drops, likely sales, what your filters removed and why, every scan in a table, and a timeline of your edits and alerts. Each listing has a **price history** button. **Export CSV** downloads every scan.
+- **Scan every:** each item can have its own schedule, like every 15 minutes for a hot item and hourly for the rest. Blank follows the app's schedule. Test search shows what the schedule costs per day.
 - **Edit:** change anything about an item. Renaming keeps its history. Changing the search drops listings that stop matching without counting them as sales, so the likely-sold price stays honest.
 - **Remove** moves an item to **Archived** with its history. Restore it later, merge its history into another item, or delete it for good.
 - **Settings:** eBay keys, your zip code, phone alerts (with a **Send test alert** button), minutes between scans, and an optional page password.
@@ -362,6 +363,8 @@ Your price history and keys carry over. On the first start, the app moves the it
 - **Scan now** at the top runs every item at once. Each item page has its own Scan now.
 
 The page shows how many eBay API calls you used today and expect per day. eBay allows about 5,000.
+
+Each item costs 1 call per 200 matching listings, every scan. At one scan an hour that is 24 calls a day for a small item (under 200 listings) and about 144 for one with 1,000 listings. Scanning every 15 minutes costs 4 times as much. Keep the expected number under about 4,000 to leave room for Test search and Scan now.
 
 ### Keeping data on the hard drives
 

@@ -154,7 +154,6 @@ class App:
             ).fetchone()
             out["calls_today"] = int(row["n"]) + svc.extra_calls.get(today, 0)
             est = 0.0
-            per_day = 1440 / max(1, svc.interval_minutes())
             since = datetime.now(timezone.utc) - timedelta(days=30)
             for item in (cfg.items if cfg else []):
                 last = store.conn.execute(
@@ -163,6 +162,7 @@ class App:
                 last_ok = store.conn.execute(
                     "SELECT * FROM runs WHERE item_key=? AND error IS NULL ORDER BY id DESC LIMIT 1", (item.key,)
                 ).fetchone()
+                per_day = 86400 / svc.item_interval(item)
                 if item.enabled:
                     est += (last_ok["api_calls"] if last_ok and last_ok["api_calls"] else item.max_pages) * per_day
                 runs = store.runs(item.key, since=since)
@@ -178,6 +178,8 @@ class App:
                     "name": item.name,
                     "query": item.query,
                     "enabled": item.enabled,
+                    "every": item.scan_every_minutes,
+                    "next_scan_at": svc.next_due(item) if item.enabled else None,
                     "baseline": item.baseline,
                     "sold_min_sample": item.sold_min_sample,
                     "last": _row(last_ok) if last_ok else None,
@@ -253,6 +255,9 @@ class App:
             "name": name,
             "watched": item is not None,
             "enabled": item.enabled if item else False,
+            "every": item.scan_every_minutes if item else None,
+            "default_every": self.svc.interval_minutes(),
+            "next_scan_at": self.svc.next_due(item) if item and item.enabled else None,
             "settings": src,
             "form": form,
             "sold_window_days": item.sold_window_days if item else 14,
@@ -590,7 +595,7 @@ class App:
             "calls": client.calls,
             "pages_needed": min(pages_needed, 50),
             "max_pages": item.max_pages,
-            "calls_per_day": round(min(pages_needed, item.max_pages) * 1440 / max(1, self.svc.interval_minutes())),
+            "calls_per_day": round((min(pages_needed, item.max_pages) + (0 if result.complete else 1)) * 86400 / self.svc.item_interval(item)),
             "min_sample": item.min_sample,
             "currency": cfg.currency,
         }

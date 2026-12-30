@@ -26,7 +26,7 @@ from .config import ITEM_FIELDS, ItemConfig, build_item, slugify
 LOCK = threading.RLock()
 LIST_FIELDS = {"buying_options", "condition_ids", "require_words", "exclude_words"}
 FLOAT_FIELDS = {"min_price", "max_price", "deal_pct", "deal_min_z", "suspicious_pct", "min_seller_pct"}
-INT_FIELDS = {"max_pages", "min_sample", "min_seller_score", "sold_window_days", "sold_min_sample"}
+INT_FIELDS = {"max_pages", "min_sample", "min_seller_score", "sold_window_days", "sold_min_sample", "scan_every_minutes"}
 BOOL_FIELDS = {"enabled", "use_builtin_excludes", "include_shipping", "notify_suspicious"}
 LABELS = {
     "query": "search", "min_price": "lowest price", "max_price": "highest price", "max_pages": "pages to fetch",
@@ -34,7 +34,7 @@ LABELS = {
     "min_seller_pct": "minimum seller rating", "min_sample": "minimum listings for stats",
     "min_seller_score": "minimum seller feedback", "sold_window_days": "sold window",
     "sold_min_sample": "sales needed before alerting", "condition_ids": "condition",
-    "buying_options": "listing type", "require_words": "must contain", "exclude_words": "exclude",
+    "buying_options": "listing type", "scan_every_minutes": "scan every (minutes)", "require_words": "must contain", "exclude_words": "exclude",
 }
 DATACLASS_DEFAULTS = {
     f.name: (f.default_factory() if callable(f.default_factory) else f.default)  # type: ignore[misc]
