@@ -19,6 +19,12 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run tests
+        working-directory: keel-app
+        run: npm test
       - id: version
         name: Work out the release tag
         run: |

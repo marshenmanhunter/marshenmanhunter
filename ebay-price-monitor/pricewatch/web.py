@@ -43,6 +43,8 @@ from .store import Store
 
 STATIC = Path(__file__).resolve().parent / "web"
 SESSION_DAYS = 30
+LOGIN_FREE_TRIES = 5  # wrong passwords from one address before it has to wait
+LOGIN_WAIT_MAX = 900  # seconds; the wait starts at 30 and doubles
 EBAY_SITES = {
     "EBAY_US": "www.ebay.com", "EBAY_GB": "www.ebay.co.uk", "EBAY_DE": "www.ebay.de", "EBAY_CA": "www.ebay.ca",
     "EBAY_AU": "www.ebay.com.au", "EBAY_FR": "www.ebay.fr", "EBAY_IT": "www.ebay.it", "EBAY_ES": "www.ebay.es",
@@ -72,9 +74,37 @@ def _today_utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
+class LoginGuard:
+    """Slows password guessing. Counts per address, so a guesser never locks anyone else out."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.fails: dict[str, tuple[int, float]] = {}  # address -> (wrong tries, blocked until)
+
+    def check(self, addr: str, verify) -> bool:
+        """Run verify() unless this address has to wait. One check at a time, so parallel requests
+        cannot slip past the count or tie up the CPU."""
+        with self.lock:
+            now = time.monotonic()
+            count, until = self.fails.get(addr, (0, 0.0))
+            if now < until:
+                raise ApiError(429, f"too many wrong passwords. Try again in {math.ceil(until - now)} seconds")
+            if verify():
+                self.fails.pop(addr, None)
+                return True
+            count += 1
+            over = count - LOGIN_FREE_TRIES
+            wait = min(LOGIN_WAIT_MAX, 30 * 2 ** min(over, 10)) if over >= 0 else 0
+            if len(self.fails) >= 1000 and addr not in self.fails:
+                self.fails.pop(next(iter(self.fails)))
+            self.fails[addr] = (count, now + wait)
+            return False
+
+
 class App:
     def __init__(self, svc):
         self.svc = svc
+        self.logins = LoginGuard()
         self.data_dir: Path = svc.data_dir
         self.config_path: Path = svc.config_path
         secret_file = self.data_dir / ".web_secret"
@@ -117,7 +147,8 @@ class App:
             return False
         exp, sig = value.split(".", 1)
         good = hmac.new(self.secret, exp.encode(), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(sig, good) and exp.isdigit() and int(exp) > time.time()
+        # Bytes, because compare_digest raises on a str with non-ASCII characters.
+        return hmac.compare_digest(sig.encode(), good.encode()) and exp.isdigit() and int(exp) > time.time()
 
     # --- read endpoints ----------------------------------------------------------
 
@@ -779,9 +810,10 @@ class Handler(BaseHTTPRequestHandler):
             cfg = self.app.cfg(required=False)
             if path == "/api/login" and method == "POST":
                 body = self._body()
-                ok = configedit.check_password(str(body.get("password") or ""),
-                                               cfg.web_password_hash if cfg else None,
-                                               cfg.web_password if cfg else None)
+                ok = self.app.logins.check(self.client_address[0], lambda: configedit.check_password(
+                    str(body.get("password") or ""),
+                    cfg.web_password_hash if cfg else None,
+                    cfg.web_password if cfg else None))
                 if not ok:
                     time.sleep(1)
                     raise ApiError(401, "wrong password")
@@ -804,7 +836,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(exc.status, {"error": exc.message})
         except Exception as exc:  # report, never crash the server thread
             print(f"web error on {method} {path}: {type(exc).__name__}: {exc}")
-            self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+            self._json(500, {"error": "something went wrong. The log has the details"})
 
     def do_GET(self):
         self._dispatch("GET")

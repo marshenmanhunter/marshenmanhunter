@@ -15,6 +15,8 @@ from .monitor import run_item
 from .report import SOLD_FOOTNOTE, export_csv, format_history, format_scan
 from .store import Store
 
+DEMO_DB = "demo.db"
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc).replace(microsecond=0)
@@ -45,8 +47,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             continue
         print(format_scan(rep, cfg.currency, show_excluded=args.show_excluded))
         if rep.new_alerts and not args.no_notify:
-            for err in notify.send(cfg, item, rep.new_alerts):
+            errors, undelivered = notify.send(cfg, item, rep.new_alerts)
+            for err in errors:
                 print(f"notify error: {err}", file=sys.stderr)
+            for c in undelivered:
+                store.forget_alert(item.key, c.listing.item_id, c.kind)
         print()
     print(f"eBay API calls this run: {client.calls}")
     store.close()
@@ -116,6 +121,11 @@ def cmd_demo(args: argparse.Namespace) -> int:
     from .demo import DemoSource
 
     if os.path.exists(args.db):
+        # The demo starts from an empty database. Only its own default file is safe to replace unasked.
+        if args.db != DEMO_DB and not args.force:
+            print(f"error: {args.db} already exists and the demo would erase it. "
+                  "Pick a new file name, or add --force to replace it.", file=sys.stderr)
+            return 2
         os.remove(args.db)
     store = Store(args.db)
     source = DemoSource(seed=args.seed)
@@ -231,7 +241,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_check)
 
     sp = sub.add_parser("demo", help="simulate 30 days on a fake market, no API keys needed")
-    sp.add_argument("--db", default="demo.db")
+    sp.add_argument("--db", default=DEMO_DB, help=f"where to write the fake history (default {DEMO_DB})")
+    sp.add_argument("--force", action="store_true", help="replace the --db file if it already exists")
     sp.add_argument("--days", type=int, default=30)
     sp.add_argument("--every-hours", type=int, default=6)
     sp.add_argument("--seed", type=int, default=7)

@@ -308,7 +308,7 @@ def check_password(password: str, stored_hash: str | None, stored_plain: str | N
         _, salt, _ = stored_hash.split("$", 2)
         return secrets.compare_digest(hash_password(password, salt), stored_hash)
     if stored_plain:
-        return secrets.compare_digest(password, stored_plain)
+        return secrets.compare_digest(password.encode(), str(stored_plain).encode())
     return False
 
 
