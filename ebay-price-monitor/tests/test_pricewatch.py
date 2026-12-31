@@ -1661,3 +1661,54 @@ class SingleLookupFallbackTest(unittest.TestCase):
         self.assertFalse(any("stock check failed" in w for w in rep.warnings))
         n = len(sess.gets)
         self.assertLessEqual(n, 1 + 25 + 1)  # one refused batch call, then at most 25 single lookups (+ token)
+
+
+class UnreadableOptionsTest(unittest.TestCase):
+    """A listing whose options cannot be read keeps an unexplained price: it must not count."""
+
+    setUp = DisguisedListingsTest.setUp
+    tearDown = DisguisedListingsTest.tearDown
+    ids = DisguisedListingsTest.ids
+
+    def reason(self, rep, iid):
+        return dict((l.item_id, r) for l, r in rep.excluded).get(iid)
+
+    def add(self, iid, info):
+        self.src.listings.append(raw(iid, 270, title="Steam Deck OLED 512GB 64GB"))
+        self.src.stock[f"v1|{iid}|0"] = info
+
+    def test_failed_lookup_rejects_and_stays_rejected(self):
+        self.add(777, {"status": "IN_STOCK", "qty": 3, "ended": False, "group_id": "777"})  # no groups entry: lookup raises
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        self.assertEqual(self.reason(rep, "v1|777|0"), "multi-option listing, option lookup failed")
+        self.assertNotIn("v1|777|0", self.ids(rep))
+        self.assertFalse(any(c.listing.item_id == "v1|777|0" for c in rep.candidates))
+        # next scan reuses the remembered failure (no new call) and still rejects
+        rep = run_item(self.item, self.src, self.store, T0 + timedelta(minutes=30), "USD")
+        self.assertEqual(self.reason(rep, "v1|777|0"), "multi-option listing, option lookup failed")
+
+    def test_failed_lookup_for_id_without_record_rejects(self):
+        self.add(778, {"missing": True})
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        self.assertEqual(self.reason(rep, "v1|778|0"), "multi-option listing, option lookup failed")
+
+    def test_no_options_for_id_without_record_rejects(self):
+        self.add(779, {"missing": True})
+        self.src.groups["779"] = []
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        self.assertEqual(self.reason(rep, "v1|779|0"), "multi-option listing, option lookup failed")
+        self.assertNotIn("v1|779|0", self.ids(rep))
+
+    def test_one_option_for_id_without_record_rejects(self):
+        self.add(780, {"missing": True})
+        self.src.groups["780"] = [dict(variant(2, 545, "512GB"), itemId="v1|780|2")]
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        self.assertEqual(self.reason(rep, "v1|780|0"), "multi-option listing, option lookup failed")
+        self.assertNotIn("v1|780|0", self.ids(rep))
+
+    def test_plain_listing_is_still_kept(self):
+        self.add(781, {"status": "IN_STOCK", "qty": 3, "ended": False, "group_id": "781"})
+        self.src.groups["781"] = [dict(variant(0, 270, "512GB"), itemId="v1|781|0")]  # its only option is itself
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        self.assertIn("v1|781|0", self.ids(rep))
+        self.assertIsNone(self.reason(rep, "v1|781|0"))

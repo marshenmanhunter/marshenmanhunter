@@ -96,7 +96,7 @@ def check(rep, source, store, item, flt: ListingFilter, now: datetime, todo: lis
         elif item.check_variations and not listing.variant_id and (i.get("group_id") or i.get("missing")):
             # one option of a group in disguise, or a group eBay will not describe as one item
             gid = i.get("group_id") or legacy_id(listing.item_id)
-            new, note = _as_group(listing, gid, source, store, flt, item, now, rep)
+            new, note = _as_group(listing, gid, source, store, flt, item, now, rep, missing=bool(i.get("missing")))
             if new is not None:
                 rep.kept[replace_at[listing.item_id]] = new
                 rep.priced_by_option += 1
@@ -113,9 +113,16 @@ def check(rep, source, store, item, flt: ListingFilter, now: datetime, todo: lis
     return ok
 
 
-def _as_group(listing: Listing, gid: str | None, source, store, flt, item, now, rep) -> tuple[Listing | None, str]:
+LOOKUP_FAILED = "multi-option listing, option lookup failed"
+
+
+def _as_group(listing: Listing, gid: str | None, source, store, flt, item, now, rep,
+              missing: bool = False) -> tuple[Listing | None, str]:
     """(priced listing, "") when it is a group with a matching option; (None, note) when it is a group
-    without one; (None, "") when it is not a group after all, or the lookup failed (keep it as is)."""
+    without one, or its options could not be read; (None, "") when eBay says it is a plain listing.
+
+    `missing` means eBay had no single-item record for the id. Such an id is only buyable as part
+    of a group, so no options, or only one, means we cannot tell what its price buys: reject it."""
     from . import variations
 
     if not gid or not hasattr(source, "variations"):
@@ -123,9 +130,15 @@ def _as_group(listing: Listing, gid: str | None, source, store, flt, item, now, 
     try:
         variants, fetched = variations.lookup(gid, listing.total, source, store, now)
     except Exception:
-        return None, ""
+        rep.option_lookups += 1
+        return None, LOOKUP_FAILED
     rep.option_lookups += int(fetched)
-    if len(variants) < 2 and not (variants and variants[0].get("itemId") != listing.item_id):
-        return None, ""  # a plain listing: eBay has no options for it
+    if not variants:
+        # nothing back, or a failure remembered from an earlier scan: the shown price stays unexplained
+        return None, LOOKUP_FAILED
+    if missing and len(variants) < 2:
+        return None, LOOKUP_FAILED
+    if len(variants) == 1 and variants[0].get("itemId") == listing.item_id:
+        return None, ""  # a plain listing: eBay's only "option" is the listing itself
     best, note = variations.pick(listing, variants, flt, item.include_shipping)
     return (best, "") if best else (None, note)
