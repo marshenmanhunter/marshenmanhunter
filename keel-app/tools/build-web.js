@@ -130,4 +130,11 @@ fs.writeFileSync(path.join(root, 'web', 'sample.js'), `// Made-up household for 
   };
 })();
 `);
+// Name the offline cache after what is in it, so any change replaces the old copy. Nobody has to bump a number.
+const swFile = path.join(root, 'web', 'sw.js'), sw = fs.readFileSync(swFile, 'utf8');
+const shell = crypto.createHash('sha256');
+for (const f of ['index.html', 'sample.js', 'manifest.webmanifest', 'fonts/fonts.css']) shell.update(fs.readFileSync(path.join(root, 'web', f), 'utf8').replace(/\r\n/g, '\n'));
+if (!/^const CACHE = 'keel-[^']*';/m.test(sw)) throw new Error('build-web: web/sw.js has no CACHE line');
+fs.writeFileSync(swFile, sw.replace(/^const CACHE = 'keel-[^']*';/m, `const CACHE = 'keel-${shell.digest('hex').slice(0, 10)}';`));
+
 console.log('web/index.html and web/sample.js built from src/');

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' capacitor:; script-src 'self' capacitor: 'sha256-duTbN3broMPw1WqaztoNx2mgIvSRMXd0uCAERnsdRos=' 'sha256-SFPs6UnEDBKeeb0FShOchhdYq3yh3YWgu6D14dpRmjQ='; style-src 'self' capacitor: 'unsafe-inline'; img-src 'self' capacitor: data:; connect-src 'self' capacitor: https://*.simplefin.org; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' capacitor:; script-src 'self' capacitor: 'sha256-s9I9AvGhfNqzcj5CSLY4XVg072KI7JNKvM9lLm3fDJY=' 'sha256-SFPs6UnEDBKeeb0FShOchhdYq3yh3YWgu6D14dpRmjQ='; style-src 'self' capacitor: 'unsafe-inline'; img-src 'self' capacitor: data:; connect-src 'self' capacitor: https://*.simplefin.org; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Keel Budget</title>
 <meta name="theme-color" content="#1E5A44">
@@ -435,6 +435,9 @@ td.l,th.l{text-align:left}
 .toast{position:fixed;left:50%;transform:translate(-50%, 20px);bottom:calc(18px + env(safe-area-inset-bottom, 0px));z-index:60;background:var(--ink);color:var(--bg);
   padding:10px 16px;border-radius:10px;font-size:13.5px;font-weight:500;box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:opacity .18s, transform .18s;max-width:calc(100% - 32px)}
 .toast.on{opacity:1;transform:translate(-50%,0)}
+.toast.on .toast-btn{pointer-events:auto}
+.toast-btn{margin-left:10px;padding:2px 6px;border:0;background:none;color:inherit;font:inherit;font-weight:700;text-decoration:underline;cursor:pointer}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 
@@ -612,6 +615,7 @@ const Store = {
   kind: null, db: null, base: null, dirty: new Set(), inflight: new Set(), retried: new Set(), timer: null, failed: false, downloads: null,
   persist(docId) {
     if (S.readOnly) return;
+    dropUndo(); // any later change makes the saved copy out of date
     if (this.kind === 'db') { this.dirty.add(docId); this.flush(docId); }
     else if (this.kind === 'local') this.saveLocalSoon();
   },
@@ -844,7 +848,10 @@ function applyBankData(data, start) {
         }
         continue;
       }
-      const manual = existing.find(t => !t.extId && Math.abs(t.amount - amount) < 0.005 && Math.abs(daysBetween(t.date, date)) <= 3);
+      // Several of yours can fit (two $5 coffees). Take the one with the same merchant, then the closest day.
+      const name = norm(st.payee || st.description), same = t => { const n = norm(t.merchant); return n && name && (n.includes(name) || name.includes(n)) ? 0 : 1; };
+      const manual = existing.filter(t => !t.extId && Math.abs(t.amount - amount) < 0.005 && Math.abs(daysBetween(t.date, date)) <= 3)
+        .sort((x, y) => same(x) - same(y) || Math.abs(daysBetween(x.date, date)) - Math.abs(daysBetween(y.date, date)))[0];
       if (manual) { manual.extId = extId; if (pend) manual.pending = true; touched.add('m-' + manual.date.slice(0, 7)); updated++; continue; }
       const merchant = String(st.payee || st.description || 'Bank transaction').replace(/\s+/g, ' ').trim().slice(0, 120);
       const rule = ruleFor(merchant) || (st.description ? ruleFor(st.description) : null);
@@ -854,11 +861,12 @@ function applyBankData(data, start) {
       touched.add('m-' + insertTx(t)); addedIds.push(t.id); added++;
     }
     // Pending charges that vanished posted under a new id or were cancelled. Carry your edits to the posted one.
-    const startDate = epochDate(start);
+    const startDate = epochDate(start), taken = new Set();
     for (const t of existing) {
       if (!t.pending || !t.extId || !t.extId.startsWith(info.key + ':') || seen.has(t.extId) || t.date < startDate) continue;
-      const repl = addedIds.map(findTx).find(n => n && n.accountId === ka.id && !n.pending && Math.abs(daysBetween(t.date, n.date)) <= 7 && Math.abs(n.amount - t.amount) <= Math.max(1, Math.abs(t.amount) * 0.25));
-      if (repl) { if (t.categoryId !== 'uncat') repl.categoryId = t.categoryId; for (const k of ['notes', 'shared', 'paidBy', 'reimb', 'spread']) if (t[k]) repl[k] = t[k]; }
+      const repl = addedIds.map(findTx).filter(n => n && !taken.has(n.id) && n.accountId === ka.id && !n.pending && Math.abs(daysBetween(t.date, n.date)) <= 7 && Math.abs(n.amount - t.amount) <= Math.max(1, Math.abs(t.amount) * 0.25))
+        .sort((x, y) => (norm(x.merchant) !== norm(t.merchant)) - (norm(y.merchant) !== norm(t.merchant)) || Math.abs(x.amount - t.amount) - Math.abs(y.amount - t.amount))[0];
+      if (repl) { taken.add(repl.id); if (t.categoryId !== 'uncat') repl.categoryId = t.categoryId; for (const k of ['notes', 'shared', 'paidBy', 'reimb', 'spread']) if (t[k]) repl[k] = t[k]; }
       touched.add('m-' + removeTx(t)); removed++;
     }
   }
@@ -1214,6 +1222,8 @@ function drawCharts() {
   ro = new ResizeObserver(entries => entries.forEach(e => { const cfg = CH[e.target.id]; if (cfg) (cfg.type === 'bars' ? drawBars : drawLine)(e.target, cfg); }));
   document.querySelectorAll('.chart').forEach(el => ro.observe(el));
 }
+// The same numbers as a table, for screen readers.
+const srTable = (label, head, rows) => `<div class="sr"><table><caption>${esc(label)}</caption><tr>${head.map(h => `<th scope="col">${esc(h)}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map((c, i) => i ? `<td>${c}</td>` : `<th scope="row">${esc(c)}</th>`).join('')}</tr>`).join('')}</table></div>`;
 function niceTicks(min, max, count) {
   if (min === max) { const p = Math.abs(min) * 0.1 || 1; min -= p; max += p; }
   const raw = (max - min) / count, mag = Math.pow(10, Math.floor(Math.log10(raw))), e = raw / mag;
@@ -1252,7 +1262,7 @@ function drawLine(el, cfg) {
   if (multi) { ends.sort((a, b) => a.y - b.y); for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 14) ends[i].y = ends[i - 1].y + 14; ends.forEach(e => { s += `<text class="end-label" x="${x(n - 1) + 10}" y="${e.y + 4}">${esc(e.name)}</text>`; }); }
   s += `<line class="xhair" x1="0" x2="0" y1="${P.t}" y2="${H - P.b}" visibility="hidden"/>` + cfg.lines.map(l => `<circle class="hover-dot ${l.cls || ''}" r="5" visibility="hidden"/>`).join('');
   s += `<rect class="hit" x="${P.l - 10}" y="0" width="${iw + 20}" height="${H}"/>`;
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(cfg.label)}">${s}</svg>`;
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(cfg.label)}">${s}</svg>` + srTable(cfg.label, ['Month', ...cfg.lines.map(l => l.name)], L.map((p, i) => [p.long, ...cfg.lines.map(l => money(l.values[i], true))]));
   const svg = el.querySelector('svg'), xh = svg.querySelector('.xhair'), hds = [...svg.querySelectorAll('.hover-dot')];
   const move = ev => {
     const r = svg.getBoundingClientRect(), px = ev.clientX - r.left;
@@ -1287,7 +1297,7 @@ function drawBars(el, cfg) {
   });
   s += `<line class="base-line" x1="${P.l}" x2="${W - P.r}" y1="${P.t + ih}" y2="${P.t + ih}"/>`;
   gs.forEach((g, i) => { s += `<rect class="hit" data-i="${i}" x="${P.l + i * band}" y="0" width="${band}" height="${H}"/>`; });
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(cfg.label)}">${s}</svg>`;
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(cfg.label)}">${s}</svg>` + srTable(cfg.label, ['Month', 'Income', 'Expenses', 'Net'], gs.map(g => [g.long, money(g.inc, true), money(g.exp, true), signed(round2(g.inc - g.exp), true)]));
   const svg = el.querySelector('svg'), hb = svg.querySelector('.band-hover');
   svg.querySelectorAll('.hit').forEach(h => {
     const i = +h.dataset.i, g = gs[i];
@@ -1464,7 +1474,7 @@ function bankCard() {
     return `<div class="card"><div class="card-head"><div><h2>Connect your bank</h2><p>Keel reads balances and transactions through SimpleFIN Bridge. It cannot move money, and Keel never sees your bank password.</p></div></div><div class="card-body" style="display:flex;flex-direction:column;gap:12px">
       ${blocked ? `<div class="banner warn"><p><b>Clear the sample data first</b> so your real accounts do not mix with the made-up household. Use the banner at the top of this page.</p></div>` : ''}
       <ol class="steps"><li><span class="n">1</span><div><b>Create a SimpleFIN account and link your banks</b><span>Open <a href="${SFIN_CREATE}" target="_blank" rel="noopener">SimpleFIN Bridge</a>. It charges a small yearly fee.</span></div></li><li><span class="n">2</span><div><b>Create a setup token</b><span>SimpleFIN shows a long code. Copy it.</span></div></li><li><span class="n">3</span><div><b>Paste it here</b><span>Each token works once. Keel stores the connection ${Bank.native() ? 'encrypted on this computer' : 'on this device only'} and leaves it out of backups.</span></div></li></ol>
-      ${can() ? `<label class="field"><span>SimpleFIN setup token</span><textarea class="input" id="sfin-token" rows="3" placeholder="Paste the token from SimpleFIN"${blocked ? ' disabled' : ''}></textarea></label><div><button class="btn primary" data-act="bank-connect"${blocked || Bank.busy ? ' disabled' : ''}>${Bank.busy ? 'Connecting…' : 'Connect'}</button></div>` : ''}
+      ${can() ? `<label class="field"><span>SimpleFIN setup token</span><textarea class="input" id="sfin-token" rows="3" placeholder="Paste the token from SimpleFIN"${blocked ? ' disabled' : ''}></textarea></label><div><button class="btn primary" data-act="bank-connect"${blocked || Bank.busy ? ' disabled' : ''}>${Bank.busy ? 'Connecting…' : 'Connect'}</button></div><p style="font-size:13px;color:var(--ink-2)">Prefer not to pay? Download a CSV from your bank's website and import it. It is free. <button class="btn quiet" data-act="import">Import a CSV</button></p>` : ''}
     </div></div>`;
   }
   const linked = Object.entries(b.links || {}).map(([key, id]) => ({ key, id, acct: id !== 'skip' ? S.settings.accounts.find(a => a.id === id) : null }));
@@ -1795,12 +1805,32 @@ function renderNow() {
 function readHash() { const h = location.hash.replace('#', ''); S.route = NAV.some(n => n[0] === h) ? h : 'overview'; }
 window.addEventListener('hashchange', () => { readHash(); S.confirm = null; render(); window.scrollTo(0, 0); });
 let toastT = null;
-function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 3600); }
+function toast(msg, action) {
+  const t = document.getElementById('toast'); t.innerHTML = esc(msg) + (action || ''); t.classList.add('on'); clearTimeout(toastT);
+  toastT = setTimeout(() => { t.classList.remove('on'); if (action) S.undo = null; }, action ? 10000 : 3600);
+}
+// Undo for deletes: keep a copy from before, and offer it until the next change or for 10 seconds.
+function dropUndo() { if (!S.undo) return; S.undo = null; const t = document.getElementById('toast'); clearTimeout(toastT); t.classList.remove('on'); }
+function withUndo(msg, fn) {
+  const before = { settings: structuredClone(S.settings), months: structuredClone(S.months) };
+  if (fn() === false) return false;
+  S.undo = before; toast(msg, ' <button type="button" class="toast-btn" data-act="undo">Undo</button>'); return true;
+}
+function undoDelete() {
+  const u = S.undo; if (!u) return;
+  const docs = [...new Set([...Object.keys(u.months), ...Object.keys(S.months)])].filter(ym => JSON.stringify(u.months[ym]) !== JSON.stringify(S.months[ym])).map(ym => 'm-' + ym);
+  S.settings = u.settings; S.months = u.months; S.undo = null; changed('settings', ...docs); toast('Restored.');
+}
 
 /* ---------- modals ---------- */
 const modalRoot = document.getElementById('modal-root');
-function openModal(type, data) { S.modal = { type, data: data || {}, confirmDelete: false }; renderModal(true); }
-function closeModal() { S.modal = null; modalRoot.innerHTML = ''; }
+let modalFrom = null; // where focus goes back to when the dialog closes
+function openModal(type, data) { if (!S.modal) { const a = document.activeElement; modalFrom = a && a.dataset ? { act: a.dataset.act, id: a.dataset.id } : null; } S.modal = { type, data: data || {}, confirmDelete: false }; renderModal(true); }
+function closeModal() {
+  S.modal = null; modalRoot.innerHTML = '';
+  const m = modalFrom; modalFrom = null; if (!m || !m.act) return;
+  const el = [...document.querySelectorAll('[data-act]')].find(x => x.dataset.act === m.act && x.dataset.id === m.id); if (el) el.focus({ preventScroll: true });
+}
 function kindToggle(isIncome) { return `<div class="kind" role="radiogroup" aria-label="Type"><label><input type="radio" name="kind" value="expense"${isIncome ? '' : ' checked'}>Expense</label><label><input type="radio" name="kind" value="income"${isIncome ? ' checked' : ''}>Income</label></div>`; }
 function renderModal(focus) {
   const m = S.modal; if (!m) { modalRoot.innerHTML = ''; return; }
@@ -2098,7 +2128,8 @@ document.addEventListener('click', async e => {
     case 'goal-fund': { const g = S.settings.goals.find(x => x.id === id); if (g) openModal('fund', { goal: g }); break; }
     case 'add-category': openModal('category', { group: el.dataset.group }); break;
     case 'edit-category': { const c = S.settings.categories.find(x => x.id === id); if (c) openModal('category', { cat: { ...c } }); break; }
-    case 'del-rule': S.settings.rules = S.settings.rules.filter(r => r.id !== id); changed('settings'); break;
+    case 'del-rule': withUndo('Rule deleted.', () => { S.settings.rules = S.settings.rules.filter(r => r.id !== id); changed('settings'); }); break;
+    case 'undo': undoDelete(); break;
     case 'apply-rules': { let n = 0; for (const r of S.settings.rules) n += applyRuleToAll(r, true); reindex(); render(); toast(n ? `Categorized ${n} transaction${n === 1 ? '' : 's'}.` : 'No uncategorized transactions matched a rule.'); break; }
     case 'reimb-match': openModal('match', { id }); break;
     case 'reimb-writeoff': { const t = findTx(id); if (t) { t.reimb = { ...t.reimb, status: 'written-off' }; changed('m-' + t.date.slice(0, 7)); toast('Marked as not reimbursed. It now counts as your spending.'); } break; }
@@ -2122,17 +2153,21 @@ document.addEventListener('click', async e => {
     case 'modal-delete-confirm': doDelete(); break;
   }
 });
+const DELETED = { tx: 'Transaction deleted.', account: 'Account removed. Its transactions stay.', recurring: 'Bill deleted.', goal: 'Goal deleted.', group: 'Group deleted.', category: 'Category deleted. Its transactions are now uncategorized.' };
 function doDelete() {
   const m = S.modal; if (!m) return;
+  if (withUndo(DELETED[m.type] || 'Deleted.', () => deleteNow(m))) closeModal();
+}
+function deleteNow(m) {
   if (m.type === 'tx') {
-    const t = findTx(m.data.tx.id); if (t) { const ym = removeTx(t); const adj = adjustBal(t.accountId, -t.amount); changed('m-' + ym, ...(adj ? ['settings'] : [])); toast('Transaction deleted.'); }
+    const t = findTx(m.data.tx.id); if (t) { const ym = removeTx(t); const adj = adjustBal(t.accountId, -t.amount); changed('m-' + ym, ...(adj ? ['settings'] : [])); }
   } else if (m.type === 'account') {
-    S.settings.accounts = S.settings.accounts.filter(a => a.id !== m.data.acct.id); changed('settings'); toast('Account removed. Its transactions stay.');
+    S.settings.accounts = S.settings.accounts.filter(a => a.id !== m.data.acct.id); changed('settings');
   } else if (m.type === 'recurring') { S.settings.recurring = S.settings.recurring.filter(r => r.id !== m.data.rec.id); changed('settings'); }
   else if (m.type === 'goal') { S.settings.goals = S.settings.goals.filter(g => g.id !== m.data.goal.id); changed('settings'); }
   else if (m.type === 'group') {
     const gid = m.data.grp.id;
-    if (S.settings.categories.some(c => c.group === gid)) { modalError('Move this group\'s categories to another group first.'); return; }
+    if (S.settings.categories.some(c => c.group === gid)) { modalError('Move this group\'s categories to another group first.'); return false; }
     S.settings.groups = S.settings.groups.filter(g => g.id !== gid); changed('settings');
   }
   else if (m.type === 'category') {
@@ -2141,7 +2176,6 @@ function doDelete() {
     S.settings.categories = S.settings.categories.filter(c => c.id !== cid); S.settings.rules = S.settings.rules.filter(r => r.categoryId !== cid);
     changed('settings', ...touched);
   }
-  closeModal();
 }
 document.addEventListener('change', e => {
   const el = e.target, k = el.dataset && el.dataset.change; if (!k) return;
@@ -2194,7 +2228,18 @@ document.addEventListener('input', e => {
   const el = e.target; if (!el.dataset || el.dataset.input !== 'q') return;
   S.ui.q = el.value; S.ui.limit = 150; clearTimeout(qT); qT = setTimeout(render, 120);
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.modal) closeModal(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && S.modal) { closeModal(); return; }
+  if (e.key === 'Tab' && S.modal) { // keep Tab inside the open dialog
+    const f = [...modalRoot.querySelectorAll('button, input, select, textarea, a[href]')].filter(x => !x.disabled && x.offsetParent); if (!f.length) return;
+    const first = f[0], last = f[f.length - 1], at = document.activeElement;
+    if (!modalRoot.contains(at) || at === (e.shiftKey ? first : last)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    return;
+  }
+  if (S.modal || S.phase !== 'ready' || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+  if (e.key === '/') { e.preventDefault(); if (S.route !== 'transactions') { S.route = 'transactions'; history.pushState(null, '', '#transactions'); render(); } const q = document.getElementById('f-q'); if (q) q.focus(); }
+  else if (e.key === 'n' && can()) { e.preventDefault(); openModal('tx'); }
+});
 document.addEventListener('submit', e => {
   e.preventDefault();
   if (S.readOnly) return;
