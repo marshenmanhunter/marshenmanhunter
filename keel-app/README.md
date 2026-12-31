@@ -92,5 +92,6 @@ and download `Keel-mac` and `Keel-windows` from the finished run.
 
 - `src/keel-budget.html` is the app, the same file published as the Claude artifact.
 - `npm run build:web` turns it into the standalone app in `web/`. Run this after editing `src/`.
+- `npm test` checks the money math, parsers, bank sync and saving. It needs no `npm install`.
 - `npm start` opens the desktop app. `npm run serve` serves the web version at http://localhost:5173.
 - `node tools/gen-sample.js out` regenerates the sample household. Copy `out/local.json` to `src/sample.json`, then run `npm run build:web`.

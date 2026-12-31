@@ -1050,6 +1050,165 @@ class WebAlertsAndUpdatesTest(WebApiTest):
         self.assertIsNone(st["update"])
 
 
+class AlertDeliveryTest(unittest.TestCase):
+    """A push that reaches nobody must be sent again. One that got through must not repeat."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+
+        import requests
+
+        self.down = set()
+        self.posts = []
+
+        def post(url, json=None, timeout=None):
+            self.posts.append(url)
+            if url in self.down:
+                raise requests.ConnectionError("down")
+            return SimpleNamespace(raise_for_status=lambda: None)
+
+        self._orig = requests.post
+        requests.post = post
+        self.tmp = tempfile.TemporaryDirectory()
+        self.src = FakeSource()
+        self.src.listings = [raw(i, 500 + i) for i in range(20)] + [raw(99, 350)]
+
+    def tearDown(self):
+        import requests
+
+        requests.post = self._orig
+        self.tmp.cleanup()
+
+    def scans(self, n, notify_cfg, before_scan=None):
+        """Run n scans through the real service loop body. Returns the number of alert_log rows."""
+        from pathlib import Path
+
+        from pricewatch import service
+
+        data = Path(self.tmp.name)
+        (data / "config.yaml").write_text(
+            f"ebay:\n  client_id: {CredentialTest.GOOD_ID}\n  client_secret: {CredentialTest.GOOD_SECRET}\n"
+            f"notify:\n{notify_cfg}"
+            "items:\n  - name: Deck\n    query: steam deck\n    baseline: asking\n    check_stock: false\n",
+            encoding="utf-8")
+
+        class Client:
+            calls = 0
+
+            def __init__(self, cfg):
+                pass
+
+            def token(self):
+                return "t"
+
+            search = staticmethod(self.src.search)
+
+        orig = service.EbayClient
+        service.EbayClient, service.print = Client, lambda *a, **k: None
+        try:
+            svc = service.Service(data, 60)
+            for i in range(n):
+                if before_scan:
+                    before_scan(i)
+                svc.scan_once()
+            store = Store(svc.cfg.database)
+            rows = store.conn.execute("SELECT COUNT(*) FROM alert_log").fetchone()[0]
+            store.close()
+            return rows
+        finally:
+            service.EbayClient = orig
+            del service.print
+
+    NTFY = "  ntfy_topic: t\n  ntfy_server: http://ntfy\n"
+    BOTH = NTFY + "  discord_webhook: http://discord\n"
+
+    def test_failed_push_is_sent_again_then_stops(self):
+        self.down = {"http://ntfy"}
+        rows = self.scans(4, self.NTFY, lambda i: self.down.clear() if i == 2 else None)
+        self.assertEqual(len(self.posts), 3)  # failed, failed, delivered, quiet
+        self.assertEqual(rows, 1)  # the web page lists the deal once, not once per try
+
+    def test_one_working_channel_counts_as_delivered(self):
+        self.down = {"http://ntfy"}
+        self.scans(3, self.BOTH)
+        self.assertEqual(self.posts, ["http://ntfy", "http://discord"])
+
+    def test_failed_problem_alert_is_sent_again(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from pricewatch import service
+
+        service.print = lambda *a, **k: None
+        try:
+            svc = service.Service(Path(self.tmp.name), 60)
+            svc.cfg = SimpleNamespace(notify_problems=True, ntfy_topic="t", ntfy_server="http://ntfy", discord_webhook=None)
+            svc.problem = "eBay rejected your keys (invalid_client)"
+            self.down = {"http://ntfy"}
+            svc.problem_alert()
+            self.down.clear()
+            svc.problem_alert()
+            svc.problem_alert()
+            self.assertEqual(len(self.posts), 2)
+        finally:
+            del service.print
+
+
+class DemoSafetyTest(unittest.TestCase):
+    def test_demo_never_erases_a_named_file_unasked(self):
+        import contextlib
+        import io
+
+        from pricewatch.cli import build_parser
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "pricewatch.db")
+            with open(db, "w") as fh:
+                fh.write("history")
+            args = build_parser().parse_args(["demo", "--db", db, "--days", "1"])
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(args.func(args), 2)
+            with open(db) as fh:
+                self.assertEqual(fh.read(), "history")
+            args = build_parser().parse_args(["demo", "--db", db, "--days", "1", "--force"])
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(args.func(args), 0)
+
+
+class LoginTest(unittest.TestCase):
+    def test_guessing_gets_slower_per_address(self):
+        from pricewatch.web import LOGIN_FREE_TRIES, ApiError, LoginGuard
+
+        g = LoginGuard()
+        ran = []
+        for _ in range(LOGIN_FREE_TRIES):
+            self.assertFalse(g.check("a", lambda: False))
+        with self.assertRaises(ApiError) as cm:
+            g.check("a", lambda: ran.append(1) or True)
+        self.assertEqual(cm.exception.status, 429)
+        self.assertEqual(ran, [])  # the password is not even checked while waiting
+        self.assertTrue(g.check("b", lambda: True))  # nobody else is locked out
+        g.fails["a"] = (LOGIN_FREE_TRIES, 0.0)  # the wait is over
+        self.assertTrue(g.check("a", lambda: True))
+        self.assertNotIn("a", g.fails)
+
+    def test_non_ascii_input_is_refused_not_a_crash(self):
+        from types import SimpleNamespace
+
+        from pathlib import Path
+
+        from pricewatch.configedit import check_password
+        from pricewatch.web import App
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = App(SimpleNamespace(data_dir=Path(tmp), config_path=Path(tmp) / "config.yaml"))
+            self.assertFalse(app.cookie_ok("1.\u00e9"))
+            self.assertFalse(app.cookie_ok("\u00b2.x"))
+            self.assertTrue(app.cookie_ok(app.make_cookie()))
+        self.assertTrue(check_password("caf\u00e9", None, "caf\u00e9"))
+        self.assertFalse(check_password("caf\u00e9", None, "cafe"))
+
+
 class StockCheckTest(unittest.TestCase):
     def test_client_reads_stock_20_per_call(self):
         class S(FakeSession):

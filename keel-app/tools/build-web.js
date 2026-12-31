@@ -5,6 +5,7 @@
 // and adds desktop, iOS and offline support. It fails loudly if an expected spot moved.
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const root = path.join(__dirname, '..');
 // Windows checkouts can turn line endings into CRLF. Normalize so the text matches below.
@@ -66,6 +67,7 @@ const head = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+__CSP__
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Keel Budget</title>
 <meta name="theme-color" content="#1E5A44">
@@ -92,7 +94,15 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 </body>
 </html>
 `;
-fs.writeFileSync(path.join(root, 'web', 'index.html'), head + page.trim() + '\n' + tail);
+// Content Security Policy: only Keel's own scripts run, and the page can talk only to SimpleFIN. Inline scripts are
+// allowed by hash, so an injected one is refused. Styles stay inline. capacitor: is the iPhone app's own address.
+let html = head + page.trim() + '\n' + tail;
+const hashes = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
+if (hashes.length !== 2) throw new Error(`build-web: expected 2 inline scripts, found ${hashes.length}`);
+const csp = ["default-src 'self' capacitor:", `script-src 'self' capacitor: ${hashes.join(' ')}`, "style-src 'self' capacitor: 'unsafe-inline'", "img-src 'self' capacitor: data:",
+  "connect-src 'self' capacitor: https://*.simplefin.org", "object-src 'none'", "base-uri 'none'", "form-action 'none'"].join('; ');
+html = html.replace('__CSP__', () => `<meta http-equiv="Content-Security-Policy" content="${csp}">`);
+fs.writeFileSync(path.join(root, 'web', 'index.html'), html);
 
 // Sample data, shifted so its last month lines up with the current month.
 const sample = fs.readFileSync(path.join(root, 'src', 'sample.json'), 'utf8').replace(/\r\n/g, '\n');

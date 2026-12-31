@@ -183,8 +183,8 @@ class Service:
         if not p or p.startswith("waiting for eBay keys"):  # not set up yet is not "broken"
             self._problem_since = None
             if self._alerted_problem and not p:
-                self._send_problem("pricewatch is back to normal", "Scanning works again.", ["white_check_mark"])
-                self._alerted_problem = None
+                if self._send_problem("pricewatch is back to normal", "Scanning works again.", ["white_check_mark"]):
+                    self._alerted_problem = None
             return
         if self._problem_since is None:
             self._problem_since = now
@@ -192,17 +192,20 @@ class Service:
         if now - self._problem_since < grace:
             return
         if p != self._alerted_problem or now - self._alerted_at > 12 * 3600:
-            self._send_problem("pricewatch needs attention",
-                               f"{p}. Scanning is paused until this is fixed. Open the pricewatch page for details.",
-                               ["warning"])
-            self._alerted_problem, self._alerted_at = p, now
+            if self._send_problem("pricewatch needs attention",
+                                  f"{p}. Scanning is paused until this is fixed. Open the pricewatch page for details.",
+                                  ["warning"]):
+                self._alerted_problem, self._alerted_at = p, now
 
-    def _send_problem(self, title: str, body: str, tags: list[str]) -> None:
+    def _send_problem(self, title: str, body: str, tags: list[str]) -> bool:
+        """False when the message reached no channel, so the caller tries again after the next scan."""
         cfg = self.cfg
         if self.no_notify or not cfg or not cfg.notify_problems or not (cfg.ntfy_topic or cfg.discord_webhook):
-            return
-        for err in notify.send_message(cfg, title, body, tags, 4):
+            return True
+        errors = notify.send_message(cfg, title, body, tags, 4)
+        for err in errors:
             print(f"notify error: {err}")
+        return len(errors) < bool(cfg.ntfy_topic) + bool(cfg.discord_webhook)
 
     def add_calls(self, n: int) -> None:
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -333,8 +336,13 @@ class Service:
                     continue
                 print(format_scan(rep, cfg.currency))
                 if rep.new_alerts and not self.no_notify:
-                    for err in notify.send(cfg, item, rep.new_alerts):
+                    errors, undelivered = notify.send(cfg, item, rep.new_alerts)
+                    for err in errors:
                         print(f"notify error: {err}")
+                    for c in undelivered:
+                        store.forget_alert(item.key, c.listing.item_id, c.kind)
+                    if undelivered:
+                        print(f"{len(undelivered)} alert(s) reached nobody. The next scan sends them again.")
                 print()
         finally:
             store.close()

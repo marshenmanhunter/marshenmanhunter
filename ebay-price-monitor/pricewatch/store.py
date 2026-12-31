@@ -439,8 +439,19 @@ class Store:
         self.conn.commit()
         return True
 
+    def forget_alert(self, item_key: str, item_id: str, kind: str) -> None:
+        """The push reached nobody. Drop the "already alerted" mark so the next scan tries again."""
+        self.conn.execute("DELETE FROM alerts WHERE item_key=? AND item_id=? AND kind=?", (item_key, item_id, kind))
+        self.conn.commit()
+
     def log_alert(self, item_key: str, cand, ts: datetime) -> None:
         l = cand.listing
+        last = self.conn.execute(
+            "SELECT total FROM alert_log WHERE item_key=? AND item_id=? AND kind=? ORDER BY id DESC LIMIT 1",
+            (item_key, l.item_id, cand.kind),
+        ).fetchone()
+        if last and last["total"] == l.total:
+            return  # a repeat of a push that failed: already in the log
         self.conn.execute(
             "INSERT INTO alert_log (ts, item_key, item_id, kind, total, pct_below, baseline, baseline_label, title, url)"
             " VALUES (?,?,?,?,?,?,?,?,?,?)",
