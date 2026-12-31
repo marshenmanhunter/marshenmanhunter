@@ -66,6 +66,10 @@ def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
+class ConfigError(Exception):
+    """config.yaml has a problem. The message is plain words, ready to show."""
+
+
 @dataclass
 class ItemConfig:
     name: str
@@ -208,14 +212,14 @@ class AppConfig:
         wanted = slugify(name)
         found = [i for i in self.items if i.key == wanted or wanted in i.key]
         if not found:
-            raise SystemExit(f"no item matches '{name}'. Items: {', '.join(i.name for i in self.items)}")
+            raise ConfigError(f"no item matches '{name}'. Items: {', '.join(i.name for i in self.items)}")
         return found
 
 
 def load_config(path: str | Path) -> AppConfig:
     path = Path(path)
     if not path.exists():
-        raise SystemExit(
+        raise ConfigError(
             f"config file not found: {path}\n"
             "Copy config.example.yaml to config.yaml and edit it."
         )
@@ -225,27 +229,27 @@ def load_config(path: str | Path) -> AppConfig:
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f" at line {mark.line + 1}" if mark else ""
-        raise SystemExit(
+        raise ConfigError(
             f"{path.name} is not valid YAML{where}: {getattr(exc, 'problem', exc)}. "
             "Check that lines under a section start with the same number of spaces, and use spaces, not tabs."
         ) from exc
     if not isinstance(data, dict):
-        raise SystemExit(f"{path.name} should start with sections like 'ebay:' and 'items:'")
+        raise ConfigError(f"{path.name} should start with sections like 'ebay:' and 'items:'")
     ebay = data.get("ebay") or {}
     notify = data.get("notify") or {}
     defaults = data.get("defaults") or {}
     raw_items = data.get("items") or []
     if not isinstance(raw_items, list):
-        raise SystemExit("'items:' should be a list. Start each item with '- name:'")
+        raise ConfigError("'items:' should be a list. Start each item with '- name:'")
     web = data.get("web") or {}
     every = data.get("scan_every_minutes")
     if every not in (None, ""):
         try:
             every = int(every)
         except (TypeError, ValueError):
-            raise SystemExit(f"scan_every_minutes must be a whole number, got {every!r}") from None
+            raise ConfigError(f"scan_every_minutes must be a whole number, got {every!r}") from None
         if every < 1:
-            raise SystemExit("scan_every_minutes must be at least 1")
+            raise ConfigError("scan_every_minutes must be at least 1")
     else:
         every = None
 
@@ -260,16 +264,16 @@ def load_config(path: str | Path) -> AppConfig:
     items = []
     for raw in web_items or raw_items:
         if not isinstance(raw, dict):
-            raise SystemExit("each item under 'items:' should start with '- name:'")
+            raise ConfigError("each item under 'items:' should start with '- name:'")
         try:
             items.append(build_item(defaults, raw))
         except (TypeError, ValueError) as exc:
-            raise SystemExit(f"bad item {raw.get('name', raw)!r} (from {items_source}): {exc}") from exc
+            raise ConfigError(f"bad item {raw.get('name', raw)!r} (from {items_source}): {exc}") from exc
 
     keys = [i.key for i in items]
     dupes = {k for k in keys if keys.count(k) > 1}
     if dupes:
-        raise SystemExit(f"item names must be unique, duplicates: {', '.join(dupes)}")
+        raise ConfigError(f"item names must be unique, duplicates: {', '.join(dupes)}")
 
     ship_to = ebay.get("ship_to") or {}
     cid, cid_src = _credential("EBAY_CLIENT_ID", ebay.get("client_id"))

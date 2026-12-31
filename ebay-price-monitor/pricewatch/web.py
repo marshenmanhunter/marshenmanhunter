@@ -27,7 +27,6 @@ import threading
 import time
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
-from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,14 +34,18 @@ from typing import Any
 from urllib.parse import parse_qs, quote_plus, urlparse
 
 from . import __version__, configedit, notify, variations, verify
-from .config import MARKETPLACE_CURRENCY, AppConfig, build_item, credential_problems, load_config, mask, slugify
+from .config import MARKETPLACE_CURRENCY, AppConfig, ConfigError, build_item, credential_problems, load_config, mask
 from .ebay import EbayAuthError, EbayClient, EbayError
 from .listing import ListingFilter, normalize, reason_key
 from .stats import daily_medians, pct_change, summarize
+from .service import DAILY_CALL_LIMIT
 from .store import Store
 
 STATIC = Path(__file__).resolve().parent / "web"
 SESSION_DAYS = 30
+# Set PRICEWATCH_HTTPS=1 when people reach the page over https (a reverse proxy). The login cookie then
+# never travels over plain http, so plain http logins stop working.
+COOKIE_SECURE = "; Secure" if os.environ.get("PRICEWATCH_HTTPS", "").lower() in ("1", "true", "yes") else ""
 LOGIN_FREE_TRIES = 5  # wrong passwords from one address before it has to wait
 LOGIN_WAIT_MAX = 900  # seconds; the wait starts at 30 and doubles
 EBAY_SITES = {
@@ -121,7 +124,7 @@ class App:
     def cfg(self, required: bool = True) -> AppConfig | None:
         try:
             return load_config(self.config_path)
-        except SystemExit as exc:
+        except ConfigError as exc:
             if required:
                 raise ApiError(409, f"config.yaml has a problem: {exc}") from None
             return None
@@ -161,11 +164,12 @@ class App:
             "phase": svc.phase,
             "current_item": svc.current_item,
             "problem": svc.problem,
+            "problem_kind": svc.problem_kind,
             "setup_ok": svc.setup_ok,
             "next_full_at": svc.next_full_at,
             "last_full_end": svc.last_full_end,
             "interval": svc.interval_minutes(),
-            "call_limit": 5000,
+            "call_limit": DAILY_CALL_LIMIT,
             "update": svc.updater.status() if svc.updater else None,
             "items": [],
             "archived": 0,
@@ -178,7 +182,7 @@ class App:
         if cfg is None:
             try:
                 load_config(self.config_path)
-            except SystemExit as exc:
+            except ConfigError as exc:
                 out["config_error"] = str(exc)
         store = self.store(cfg)
         try:
@@ -753,7 +757,8 @@ class Handler(BaseHTTPRequestHandler):
             "default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'; "
             "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
         )
-        self.send_header("Cache-Control", "no-store")
+        if "Cache-Control" not in (extra or {}):
+            self.send_header("Cache-Control", "no-store")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -795,7 +800,14 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript",):
             ctype += "; charset=utf-8"
-        self._send(200, f.read_bytes(), ctype)
+        body = f.read_bytes()
+        tag = '"' + hashlib.sha256(body).hexdigest()[:20] + '"'
+        # no-cache: the browser keeps a copy but asks each time, so an update shows at once
+        head = {"ETag": tag, "Cache-Control": "no-cache"}
+        if self.headers.get("If-None-Match") == tag:
+            self._send(304, b"", ctype, head)
+        else:
+            self._send(200, body, ctype, head)
 
     def _dispatch(self, method: str) -> None:
         url = urlparse(self.path)
@@ -821,7 +833,7 @@ class Handler(BaseHTTPRequestHandler):
                     time.sleep(1)
                     raise ApiError(401, "wrong password")
                 self._json(200, {"ok": True}, {
-                    "Set-Cookie": f"pw_session={self.app.make_cookie()}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_DAYS * 86400}"})
+                    "Set-Cookie": f"pw_session={self.app.make_cookie()}; Path=/; HttpOnly; SameSite=Strict{COOKIE_SECURE}; Max-Age={SESSION_DAYS * 86400}"})
                 return
             if path == "/api/logout" and method == "POST":
                 self._json(200, {"ok": True}, {"Set-Cookie": "pw_session=; Path=/; Max-Age=0"})

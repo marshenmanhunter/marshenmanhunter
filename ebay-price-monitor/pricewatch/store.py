@@ -482,7 +482,7 @@ class Store:
             return
         for table in ITEM_TABLES:
             if table in ("listings", "alerts", "item_meta"):
-                # Primary keys include item_key. Keep the newer row on a clash.
+                # Primary keys include item_key. On a clash the row new_key already has stays.
                 self.conn.execute(f"UPDATE OR IGNORE {table} SET item_key=? WHERE item_key=?", (new_key, old_key))
                 self.conn.execute(f"DELETE FROM {table} WHERE item_key=?", (old_key,))
             else:
