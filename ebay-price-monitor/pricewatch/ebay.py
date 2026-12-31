@@ -16,6 +16,10 @@ from .config import AppConfig, ItemConfig
 PAGE_SIZE = 200  # Browse API maximum
 MAX_OFFSET = 9_800  # Browse API caps offset + limit at 10,000
 SCOPE = "https://api.ebay.com/oauth/api_scope"
+SINGLE_LOOKUP_LIMIT = 25  # one-at-a-time stock lookups per call to availability()
+# Keys that eBay refused the batch item lookup for (it needs the buy.item.bulk permission, which new
+# keys lack). Remembered while the app runs so each scan does not waste a call finding out again.
+_BULK_DENIED: set[str] = set()
 RETRY_STATUS = {429, 500, 502, 503, 504}
 
 
@@ -151,12 +155,19 @@ class EbayClient:
         data = self._get(self.items_url + "get_items_by_item_group", {"item_group_id": group_id}, "option lookup")
         return data.get("items") or []
 
+    @property
+    def stock_batch(self) -> bool:
+        """False once eBay has refused these keys the batch lookup; stock is then checked one by one."""
+        return self.cfg.client_id not in _BULK_DENIED
+
     def _items(self, batch: list[str]) -> list[dict[str, Any]]:
         """Look up a batch. If eBay refuses the whole batch over one bad id (an ended listing, or
         the parent of a multi-option listing), split it to find the bad ones and skip only those."""
         try:
             return self._get(self.items_url, {"item_ids": ",".join(batch)}, "stock check").get("items") or []
         except EbayError as exc:
+            if exc.status == 403:
+                raise
             if exc.status not in (400, 404) or len(batch) == 1:
                 if exc.status in (400, 404):
                     return []  # this id has no single-item record; the caller checks for options
@@ -164,17 +175,45 @@ class EbayClient:
         half = len(batch) // 2
         return self._items(batch[:half]) + self._items(batch[half:])
 
+    def _item(self, item_id: str) -> dict[str, Any] | None:
+        """One listing, with the standard permission every key has. None when eBay has no
+        single-item record for it (the parent of a multi-option listing, or a removed listing)."""
+        try:
+            return self._get(self.items_url + quote(item_id, safe=""), {}, "stock check")
+        except EbayError as exc:
+            if exc.status in (400, 404):
+                return None
+            raise
+
     def availability(self, item_ids: list[str]) -> dict[str, dict[str, Any]]:
-        """Stock for listings, 20 per API call: {item_id: {"status", "qty", "ended"}}.
+        """Stock for listings: {item_id: {"status", "qty", "ended", "group_id"}}, or {"missing": True}
+        for an id eBay has no single-item record for. Ids left out were not checked.
 
         Search results can include sold-out listings. eBay's item lookup reports stock as
         IN_STOCK, LIMITED_STOCK or OUT_OF_STOCK, and names the group when the id is one option of a
-        multi-option listing. Listings it says nothing about are left out."""
+        multi-option listing. The batch lookup (20 per call) needs a permission new keys lack; when
+        eBay refuses it, listings are checked one per call, at most SINGLE_LOOKUP_LIMIT at a time."""
         out: dict[str, dict[str, Any]] = {}
         now = time.time()
         items: list[dict[str, Any]] = []
-        for i in range(0, len(item_ids), 20):
-            items.extend(self._items(item_ids[i:i + 20]))
+        asked: list[str] = []
+        i = 0
+        while self.stock_batch and i < len(item_ids):
+            batch = item_ids[i:i + 20]
+            try:
+                items.extend(self._items(batch))
+            except EbayError as exc:
+                if exc.status != 403:
+                    raise
+                _BULK_DENIED.add(self.cfg.client_id)
+                break
+            asked.extend(batch)
+            i += 20
+        for iid in item_ids[i:i + SINGLE_LOOKUP_LIMIT] if not self.stock_batch else []:
+            it = self._item(iid)
+            asked.append(iid)
+            if it:
+                items.append(it)
         for it in items:
             est = it.get("estimatedAvailabilities") or []
             statuses = {e.get("estimatedAvailabilityStatus") for e in est} - {None}
@@ -193,6 +232,8 @@ class EbayClient:
                 group = (parse_qs(urlparse(it["itemGroupHref"]).query).get("item_group_id") or [None])[0]
             out[it.get("itemId")] = {"status": status, "qty": max(qtys) if qtys else None, "ended": ended,
                                      "group_id": group}
+        for iid in asked:
+            out.setdefault(iid, {"missing": True})
         return out
 
     def search(self, item: ItemConfig) -> SearchResult:

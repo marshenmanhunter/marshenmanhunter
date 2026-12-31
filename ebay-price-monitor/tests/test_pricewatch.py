@@ -1084,7 +1084,7 @@ class StockCheckTest(unittest.TestCase):
         self.assertEqual(got["v1|0|0"]["status"], "OUT_OF_STOCK")
         self.assertEqual((got["v1|1|0"]["status"], got["v1|1|0"]["qty"]), ("LIMITED_STOCK", 1))
         self.assertTrue(got["v1|2|0"]["ended"])
-        self.assertNotIn("v1|3|0", got)
+        self.assertEqual(got["v1|3|0"], {"missing": True})  # asked, but eBay had nothing on it
         self.assertEqual(got["v1|4|0"]["status"], "IN_STOCK")
 
     def setUp(self):
@@ -1424,7 +1424,8 @@ class BatchSplitTest(unittest.TestCase):
         ids = [f"v1|{i}|0" for i in range(20)]
         ids[3] = "v1|3|2"
         got = EbayClient(load_config(path), session=sess).availability(ids)
-        self.assertEqual(set(got), set(ids) - {"v1|7|0"})
+        self.assertEqual(set(got), set(ids))
+        self.assertEqual(got["v1|7|0"], {"missing": True})
         self.assertEqual(got["v1|3|2"]["group_id"], "55")
         self.assertLessEqual(len(sess.gets), 11)  # split in halves, not 20 single calls
 
@@ -1439,3 +1440,65 @@ class OptionTitlesTest(unittest.TestCase):
         group = normalize(raw(5, 300, title="Steam Deck OLED 64GB 512GB"))
         best, _ = pick(group, vs, ListingFilter(["oled", "512gb"], [], "USD"), True)
         self.assertEqual(best.total, 530)
+
+
+class SingleLookupFallbackTest(unittest.TestCase):
+    """New eBay keys lack the batch lookup permission: eBay answers 403, error 1100."""
+
+    def client(self, sess):
+        from pricewatch import ebay
+
+        ebay._BULK_DENIED.clear()
+        self.addCleanup(ebay._BULK_DENIED.clear)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "c.yaml")
+        with open(path, "w") as fh:
+            fh.write("ebay:\n  client_id: id\n  client_secret: secret\nitems:\n  - name: Deck\n    query: steam deck\n")
+        return EbayClient(load_config(path), session=sess)
+
+    def session(self):
+        class S(FakeSession):
+            def get(self, url, headers=None, params=None, timeout=None):
+                self.gets.append(url)
+                if params and "item_ids" in params:
+                    return FakeResp(403, {"errors": [{"errorId": 1100, "message": "Access denied"}]})
+                iid = url.rsplit("/", 1)[1].replace("%7C", "|")
+                if iid == "v1|7|0":  # parent of a multi-option listing
+                    return FakeResp(400, {"errors": [{"errorId": 11006}]})
+                stock = "OUT_OF_STOCK" if iid == "v1|2|0" else "IN_STOCK"
+                return FakeResp(200, {"itemId": iid, "estimatedAvailabilities": [{"estimatedAvailabilityStatus": stock}]})
+        return S(total=0)
+
+    def test_switches_to_one_by_one_and_remembers(self):
+        sess = self.session()
+        c = self.client(sess)
+        got = c.availability([f"v1|{i}|0" for i in range(40)])
+        self.assertFalse(c.stock_batch)
+        self.assertEqual(len(got), 25)  # capped per call
+        self.assertEqual(got["v1|2|0"]["status"], "OUT_OF_STOCK")
+        self.assertEqual(got["v1|7|0"], {"missing": True})
+        self.assertTrue(sess.gets[3].endswith("/item/v1%7C2%7C0"))  # after the refused batch; id escaped in the path
+        sess.gets.clear()
+        c2 = EbayClient(c.cfg, session=sess)  # next scan builds a new client
+        c2.availability(["v1|1|0"])
+        self.assertEqual(len(sess.gets), 1)  # no second try at the batch lookup
+
+    def test_scan_still_drops_sold_out_listings(self):
+        sess = self.session()
+        c = self.client(sess)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = Store(os.path.join(tmp.name, "t.db"))
+        self.addCleanup(store.close)
+        class Src(FakeSource):
+            stock_batch = property(lambda self: c.stock_batch)
+        src = Src()
+        src.listings = [raw(i, 500 + i * 3) for i in range(40)]
+        src.availability = c.availability
+        item = build_item({}, {"name": "Deck", "query": "steam deck oled", "require_words": ["oled"], "baseline": "asking"})
+        rep = run_item(item, src, store, T0, "USD")
+        self.assertEqual(dict((l.item_id, r) for l, r in rep.excluded).get("v1|2|0"), "out of stock")
+        self.assertFalse(any("stock check failed" in w for w in rep.warnings))
+        n = len(sess.gets)
+        self.assertLessEqual(n, 1 + 25 + 1)  # one refused batch call, then at most 25 single lookups (+ token)

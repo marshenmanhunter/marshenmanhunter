@@ -591,7 +591,7 @@ class App:
             return {"ok": False, "message": "; ".join(errors)}
         return {"ok": True, "message": "Test alert sent. Check your phone."}
 
-    def _calls_per_day(self, item, pages_needed: int, complete: bool, groups: int) -> int:
+    def _calls_per_day(self, item, pages_needed: int, complete: bool, groups: int, batch: bool = True) -> int:
         scans = 86400 / self.svc.item_interval(item)
         search = (min(pages_needed, item.max_pages) + (0 if complete else 1)) * scans
         # each multi-option listing is looked up again after CACHE_HOURS, or sooner if its price moves
@@ -600,8 +600,11 @@ class App:
         # new listings between checks add a call now and then
         checks = 0
         if item.check_stock or item.check_variations:
-            per_round = math.ceil(verify.MAX_PER_SCAN / 20)
-            checks = per_round * min(scans, 24 / verify.STOCK_CACHE_HOURS) + scans * 0.5
+            if batch:
+                per_round = math.ceil(verify.MAX_PER_SCAN / 20)
+                checks = per_round * min(scans, 24 / verify.STOCK_CACHE_HOURS) + scans * 0.5
+            else:  # one listing per call
+                checks = verify.SINGLE_MAX_PER_SCAN * min(scans, 24 / verify.SINGLE_CACHE_HOURS) + scans * 2
         return round(search + options + checks)
 
     def test_search(self, body: dict) -> dict:
@@ -681,7 +684,7 @@ class App:
             "pages_needed": min(pages_needed, 50),
             "max_pages": item.max_pages,
             "calls_per_day": self._calls_per_day(item, pages_needed, result.complete,
-                                                 groups + check.priced_by_option),
+                                                 groups + check.priced_by_option, client.stock_batch),
             "min_sample": item.min_sample,
             "currency": cfg.currency,
         }

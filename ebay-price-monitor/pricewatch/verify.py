@@ -22,6 +22,13 @@ CHEAPEST = 20  # always verify this many of the cheapest clean listings
 BELOW_MEDIAN = 0.10  # and everything at least this far below the median of clean listings
 MAX_PER_SCAN = 80  # listings verified per item per scan (4 API calls when nothing is cached)
 STOCK_CACHE_HOURS = 2
+# Keys without the batch permission check one listing per call, so check fewer and reuse longer
+SINGLE_MAX_PER_SCAN = 25
+SINGLE_CACHE_HOURS = 6
+
+
+def _batch(source) -> bool:
+    return getattr(source, "stock_batch", True)
 
 OUT_OF_STOCK = "out of stock"
 ENDED = "listing ended"
@@ -52,7 +59,7 @@ def run(rep, source, store, item, flt: ListingFilter, now: datetime) -> None:
     if not hasattr(source, "availability") or not (item.check_stock or item.check_variations):
         return
     for _ in range(4):
-        room = MAX_PER_SCAN - len(rep.verified)
+        room = (MAX_PER_SCAN if _batch(source) else SINGLE_MAX_PER_SCAN) - len(rep.verified)
         todo = targets(rep.kept, rep.verified)[:max(0, room)]
         if not todo or not check(rep, source, store, item, flt, now, todo):
             break
@@ -61,7 +68,8 @@ def run(rep, source, store, item, flt: ListingFilter, now: datetime) -> None:
 def check(rep, source, store, item, flt: ListingFilter, now: datetime, todo: list[Listing]) -> bool:
     """Verify `todo`. Returns False when the lookup failed (stop trying this scan)."""
     by_id = {lookup_id(l): l for l in todo}
-    info = store.stock_cache_get(list(by_id), now - timedelta(hours=STOCK_CACHE_HOURS))
+    hours = STOCK_CACHE_HOURS if _batch(source) else SINGLE_CACHE_HOURS
+    info = store.stock_cache_get(list(by_id), now - timedelta(hours=hours))
     need = [k for k in by_id if k not in info]
     ok = True
     if need:
@@ -71,7 +79,7 @@ def check(rep, source, store, item, flt: ListingFilter, now: datetime, todo: lis
             rep.warnings.append(f"stock check failed, cheap listings were not verified: {exc}"[:300])
             fresh, ok = {}, False
         if ok:
-            got = {k: fresh.get(k) or {"missing": True} for k in need}
+            got = {k: fresh[k] for k in need if k in fresh}  # ids left out were not checked
             store.stock_cache_put(got, now)
             info.update(got)
     replace_at = {l.item_id: i for i, l in enumerate(rep.kept)}
