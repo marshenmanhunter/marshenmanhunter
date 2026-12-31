@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from pricewatch.config import AppConfig, build_item, credential_problems, load_config, mask
+from pricewatch.config import AppConfig, ConfigError, build_item, credential_problems, load_config, mask
 from pricewatch.ebay import EbayClient, SearchResult
 from pricewatch.listing import ListingFilter, normalize
 from pricewatch.monitor import choose_baseline, classify, run_item
@@ -225,7 +225,7 @@ class ConfigTest(unittest.TestCase):
             path = os.path.join(tmp, "c.yaml")
             with open(path, "w") as fh:
                 fh.write("ebay:\n  marketplace: EBAY_US\n   client_id: oops\n")
-            with self.assertRaises(SystemExit) as ctx:
+            with self.assertRaises(ConfigError) as ctx:
                 load_config(path)
             self.assertIn("line 3", str(ctx.exception))
             self.assertIn("spaces", str(ctx.exception))
@@ -827,7 +827,6 @@ class PartialScanTest(unittest.TestCase):
 
 class PerItemScheduleTest(unittest.TestCase):
     def test_fast_item_scans_on_its_own_schedule(self):
-        import time as _t
         from pathlib import Path
 
         from pricewatch import configedit as ce
@@ -997,21 +996,21 @@ class AlertSetupTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 svc = service.Service(Path(tmp), 60)
                 svc.cfg = SimpleNamespace(notify_problems=True, ntfy_topic="t", discord_webhook=None)
-                svc.problem = "waiting for eBay keys"
+                svc.set_problem("no_keys", "waiting for eBay keys")
                 svc.problem_alert()
                 self.assertEqual(sent, [])  # not set up yet is not broken
-                svc.problem = "eBay rejected your keys (invalid_client)"
+                svc.set_problem("bad_keys", "eBay rejected your keys (invalid_client)")
                 svc.problem_alert()
                 svc.problem_alert()
                 self.assertEqual(sent, ["pricewatch needs attention"])  # once, not every scan
-                svc.problem = "could not reach eBay: timeout"
+                svc.set_problem("network", "could not reach eBay: timeout")
                 svc.problem_alert()
                 self.assertEqual(len(sent), 1)  # short hiccups wait 30 minutes
-                svc.problem = None
+                svc.set_problem(None)
                 svc.problem_alert()
                 self.assertEqual(sent[-1], "pricewatch is back to normal")
                 svc.cfg.notify_problems = False
-                svc.problem = "eBay rejected your keys (invalid_client)"
+                svc.set_problem("bad_keys", "eBay rejected your keys (invalid_client)")
                 svc.problem_alert()
                 self.assertEqual(len(sent), 2)
         finally:
@@ -1028,6 +1027,18 @@ class AlertSetupTest(unittest.TestCase):
 
 
 class WebAlertsAndUpdatesTest(WebApiTest):
+    def test_static_files_are_revalidated(self):
+        import urllib.error
+        import urllib.request
+
+        with urllib.request.urlopen(self.base + "/static/app.js", timeout=10) as r:
+            tag = r.headers["ETag"]
+            self.assertEqual(r.headers.get_all("Cache-Control"), ["no-cache"])
+        req = urllib.request.Request(self.base + "/static/app.js", headers={"If-None-Match": tag})
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(cm.exception.code, 304)
+
     def test_alert_setup_flow(self):
         self.assertEqual(self.call("POST", "/api/settings", {"ntfy_topic": "has spaces"})[0], 400)
         self.assertEqual(self.call("GET", "/api/ntfy-qr.svg")[0], 404)
@@ -1133,6 +1144,26 @@ class AlertDeliveryTest(unittest.TestCase):
         self.scans(3, self.BOTH)
         self.assertEqual(self.posts, ["http://ntfy", "http://discord"])
 
+    def test_failed_scan_retries_sooner_and_one_bad_item_is_no_outage(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from pricewatch import service
+
+        svc = service.Service(Path(self.tmp.name), 60)
+        items = [build_item({}, {"name": n, "query": n}) for n in ("a", "b")]
+        cfg = SimpleNamespace(items=items, scan_every_minutes=None)
+        svc.last_scanned = {"a": 1000.0, "b": 1000.0}
+        svc.failing = {"a": "boom"}
+        self.assertEqual((svc.next_due(items[0]), svc.next_due(items[1])), (1900.0, 4600.0))
+        svc._check_failing(cfg)
+        self.assertIsNone(svc.problem)
+        svc.failing["b"] = "boom"
+        svc._check_failing(cfg)
+        self.assertEqual(svc.problem_kind, "scans")
+        items[0].scan_every_minutes = 5  # a short schedule is never slowed down
+        self.assertEqual(svc.next_due(items[0]), 1300.0)
+
     def test_failed_problem_alert_is_sent_again(self):
         from pathlib import Path
         from types import SimpleNamespace
@@ -1143,7 +1174,7 @@ class AlertDeliveryTest(unittest.TestCase):
         try:
             svc = service.Service(Path(self.tmp.name), 60)
             svc.cfg = SimpleNamespace(notify_problems=True, ntfy_topic="t", ntfy_server="http://ntfy", discord_webhook=None)
-            svc.problem = "eBay rejected your keys (invalid_client)"
+            svc.set_problem("bad_keys", "eBay rejected your keys (invalid_client)")
             self.down = {"http://ntfy"}
             svc.problem_alert()
             self.down.clear()

@@ -23,9 +23,34 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: keel-app/package-lock.json
+      - run: npm ci
       - run: npm test
       # web/ is committed, and the web and iPhone versions are served from it. It must match src/.
       - run: npm run build:web && git diff --exit-code web/
+      # Open the real desktop app, load the sample household and walk through every page.
+      - run: xvfb-run -a npx electron --no-sandbox test/smoke.js
+
+  # Compiles the iPhone app for the simulator. No Apple account or signing needed.
+  iphone:
+    needs: test
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: keel-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: keel-app/package-lock.json
+      - run: npm ci
+      - run: npm run build:web && npm run ios:add
+      - run: >
+          xcodebuild build -quiet -workspace ios/App/App.xcworkspace -scheme App
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
 
   build:
     needs: test

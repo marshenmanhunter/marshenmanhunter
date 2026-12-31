@@ -28,7 +28,7 @@ from pathlib import Path
 import yaml
 
 from . import notify
-from .config import AppConfig, credential_problems, load_config
+from .config import AppConfig, ConfigError, credential_problems, load_config
 from .ebay import AUTH_HELP, EbayAuthError, EbayClient, EbayError
 from .monitor import run_item
 from .report import format_scan
@@ -36,6 +36,7 @@ from .store import Store
 
 LOG_MAX_BYTES = 5 * 1024 * 1024
 SETUP_RETRY_SECONDS = 30  # config missing or incomplete: cheap local check
+SCAN_RETRY_SECONDS = 900  # an item whose scan failed: sooner than a long schedule, never faster than its own
 AUTH_RETRY_SECONDS = 300  # keys rejected: be polite to eBay's login server
 POLL_SECONDS = 1  # how often a wait checks config.yaml for edits and for a stop request
 DAILY_CALL_LIMIT = 5000  # eBay Browse API default
@@ -122,6 +123,8 @@ class Service:
         self.cfg: AppConfig | None = None
         self.setup_ok = False
         self.problem: str | None = None  # current setup problem, plain words
+        self.problem_kind: str | None = None  # config, no_keys, bad_keys, network or scans: what code checks
+        self.failing: dict[str, str] = {}  # item key -> error of its last scan, until one works
         self.phase = "starting"
         self.current_item: str | None = None
         self.last_full_end: float | None = None
@@ -153,7 +156,10 @@ class Service:
         return (item.scan_every_minutes or self.interval_minutes()) * 60
 
     def next_due(self, item) -> float:
-        return self.last_scanned.get(item.key, 0.0) + self.item_interval(item)
+        wait = self.item_interval(item)
+        if item.key in self.failing:
+            wait = min(wait, SCAN_RETRY_SECONDS)
+        return self.last_scanned.get(item.key, 0.0) + wait
 
     def seconds_to_next(self, cfg: AppConfig | None = None) -> int:
         cfg = cfg or self.cfg
@@ -177,10 +183,20 @@ class Service:
         finally:
             store.close()
 
+    def set_problem(self, kind: str | None, text: str | None = None) -> None:
+        self.problem_kind, self.problem = kind, text
+
+    def _check_failing(self, cfg: AppConfig) -> None:
+        """Scanning counts as broken only when every active item fails, not when one of them does."""
+        active = {i.key for i in cfg.items if i.enabled}
+        self.failing = {k: v for k, v in self.failing.items() if k in active}
+        if active and len(self.failing) == len(active):
+            self.set_problem("scans", f"scans are failing: {list(self.failing.values())[-1]}")
+
     def problem_alert(self) -> None:
         """Phone alert when scanning breaks for a while, and again when it works again."""
         p, now = self.problem, time.time()
-        if not p or p.startswith("waiting for eBay keys"):  # not set up yet is not "broken"
+        if not p or self.problem_kind == "no_keys":  # not set up yet is not "broken"
             self._problem_since = None
             if self._alerted_problem and not p:
                 if self._send_problem("pricewatch is back to normal", "Scanning works again.", ["white_check_mark"]):
@@ -188,7 +204,7 @@ class Service:
             return
         if self._problem_since is None:
             self._problem_since = now
-        grace = 1800 if ("could not reach" in p or "failing" in p) else 0  # ride out short eBay hiccups
+        grace = 1800 if self.problem_kind in ("network", "scans") else 0  # ride out short eBay hiccups
         if now - self._problem_since < grace:
             return
         if p != self._alerted_problem or now - self._alerted_at > 12 * 3600:
@@ -261,8 +277,8 @@ class Service:
                     print(f"[{_stamp()}] moved {n} item(s) from config.yaml to the web page. Manage them there from now on.")
                 self.watch_mtime = _mtime(self.config_path)
                 cfg = load_config(self.config_path)
-        except SystemExit as exc:  # load_config reports bad YAML or settings this way
-            self.problem = f"config problem: {exc}"
+        except ConfigError as exc:  # load_config reports bad YAML or settings this way
+            self.set_problem("config", f"config problem: {exc}")
             self.status(f"config problem: {exc}. Fix {self.config_path.name} and save it.")
             return None
         self.snapshot = _read_raw(self.config_path)
@@ -276,7 +292,7 @@ class Service:
         """Scan every enabled item (keys None), or `keys` plus, with due=True, every item whose
         schedule says it is time. Returns seconds until the next item is due."""
         if not self.ensure_config():
-            self.problem = "waiting for eBay keys"
+            self.set_problem("no_keys", "waiting for eBay keys")
             return SETUP_RETRY_SECONDS
         cfg = self.load()
         if cfg is None:
@@ -286,7 +302,7 @@ class Service:
         hints = "".join(f"\n  ! {p}" for p in credential_problems(cfg))
         if not (cfg.client_id and cfg.client_secret):
             self.setup_ok = False
-            self.problem = "waiting for eBay keys"
+            self.set_problem("no_keys", "waiting for eBay keys")
             self.status(f"waiting for eBay keys: add client_id and client_secret under ebay: in config.yaml, or on the web page.{hints}")
             return SETUP_RETRY_SECONDS
         try:
@@ -294,17 +310,18 @@ class Service:
             client.token()
         except EbayAuthError:
             self.setup_ok = False
-            self.problem = "eBay rejected your keys (invalid_client)"
+            self.set_problem("bad_keys", "eBay rejected your keys (invalid_client)")
             self.status(f"{AUTH_HELP}{hints}\nRetrying every {AUTH_RETRY_SECONDS // 60} minutes, or right away when you save new keys.")
             return AUTH_RETRY_SECONDS
         except (EbayError, OSError) as exc:  # eBay outage, DNS failure, no internet
             self.setup_ok = False
-            self.problem = f"could not reach eBay: {exc}"
+            self.set_problem("network", f"could not reach eBay: {exc}")
             self.status(f"could not reach eBay: {exc}. Retrying in {AUTH_RETRY_SECONDS // 60} minutes.")
             return AUTH_RETRY_SECONDS
 
         self.setup_ok = True
-        self.problem = None
+        self.set_problem(None)
+        self._check_failing(cfg)
         self.last_status = None  # setup is fine; future setup problems print again
         now_t = time.time()
         if keys is None:
@@ -318,7 +335,6 @@ class Service:
 
         self.phase = "scanning"
         store = Store(cfg.database)
-        failed, last_err = 0, ""
         try:
             for item in todo:
                 if self.stopping:
@@ -332,8 +348,9 @@ class Service:
                 except (EbayError, OSError) as exc:
                     print(f"== {item.name} ==\nerror: {exc}\n")
                     store.record_error(item.key, now, str(exc), client.calls - before)
-                    failed, last_err = failed + 1, str(exc)
+                    self.failing[item.key] = str(exc)
                     continue
+                self.failing.pop(item.key, None)
                 print(format_scan(rep, cfg.currency))
                 if rep.new_alerts and not self.no_notify:
                     errors, undelivered = notify.send(cfg, item, rep.new_alerts)
@@ -348,8 +365,8 @@ class Service:
             store.close()
             self.current_item = None
             self.phase = "idle"
-        if todo and failed == len(todo):
-            self.problem = f"scans are failing: {last_err}"
+        self.set_problem(None)
+        self._check_failing(cfg)
         wait = self.seconds_to_next(cfg)
         names = "every item" if len(todo) == len([i for i in cfg.items if i.enabled]) else ", ".join(i.name for i in todo)
         print(f"[{_stamp()}] scan done: {names}. eBay API calls: {client.calls}. Next scan in {max(1, round(wait / 60))} min.\n")
@@ -374,7 +391,7 @@ class Service:
         if old.get("scan_every_minutes") != new.get("scan_every_minutes"):
             try:
                 self.cfg = load_config(self.config_path)
-            except SystemExit as exc:
+            except ConfigError as exc:
                 self.status(f"config problem: {exc}")
                 return
             print(f"[{_stamp()}] scan interval is now {self.interval_minutes()} min.")
@@ -382,7 +399,7 @@ class Service:
             return
         try:
             self.cfg = load_config(self.config_path)  # alert or password settings: no scan needed
-        except SystemExit as exc:
+        except ConfigError as exc:
             self.status(f"config problem: {exc}")
 
     # --- waiting ----------------------------------------------------------------

@@ -146,3 +146,26 @@ test('a full disk keeps the last good save, keeps warning, and recovers', () => 
   assert.equal(JSON.parse(k.disk.get('keel-budget-v1')).settings.currency, 'EUR');
   assert.doesNotMatch(k.sampleBanner(), /cannot save/);
 });
+
+test('bank sync: a match prefers the same merchant, then the closest day', () => {
+  const k = budget({ '2026-06': [tx('2026-06-11', -5, 'dining', { id: 'far', merchant: 'Deli' }), tx('2026-06-08', -5, 'coffee', { id: 'cafe', merchant: 'Cafe Uno' })] }, linked);
+  k.applyBankData(feed([{ id: 'x', posted: at(10), amount: '-5.00', payee: 'CAFE UNO #12' }]), at(1));
+  assert.equal(k.S.months['2026-06'].find(t => t.extId).id, 'cafe');
+});
+
+test('bank sync: two pending charges never hand their edits to the same posted one', () => {
+  const k = budget({}, linked);
+  k.applyBankData(feed([{ id: 'p1', pending: true, transacted_at: at(10), amount: '-40.00', payee: 'Diner' }, { id: 'p2', pending: true, transacted_at: at(10), amount: '-42.00', payee: 'Bistro' }]), at(1));
+  for (const t of k.S.months['2026-06']) t.notes = t.merchant;
+  k.applyBankData(feed([{ id: 'q1', posted: at(11), amount: '-42.00', payee: 'Bistro' }, { id: 'q2', posted: at(11), amount: '-40.00', payee: 'Diner' }]), at(1));
+  assert.deepEqual(plain(k.S.months['2026-06'].map(t => t.notes === t.merchant)), [true, true]);
+});
+
+test('undo brings back a delete, but never overwrites a later change', () => {
+  const k = budget({ '2026-06': [tx('2026-06-10', -5, 'coffee', { id: 'a' }), tx('2026-06-11', -7, 'coffee', { id: 'b' })] });
+  const del = id => k.withUndo('x', () => { const t = k.S.months['2026-06'].find(t => t.id === id); k.changed('m-' + k.removeTx(t)); });
+  del('a'); k.undoDelete();
+  assert.deepEqual(plain(k.S.months['2026-06'].map(t => t.id)), ['a', 'b']);
+  del('a'); k.insertTx(tx('2026-06-12', -9, 'coffee', { id: 'c' })); k.changed('m-2026-06'); k.undoDelete();
+  assert.deepEqual(plain(k.S.months['2026-06'].map(t => t.id)), ['c', 'b']);
+});

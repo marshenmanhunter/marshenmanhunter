@@ -102,7 +102,8 @@ button:hover, .btn:hover { background: var(--surface-2); text-decoration: none; 
 button:disabled { opacity: .55; cursor: default; }
 button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 button.primary:hover { filter: brightness(1.08); background: var(--accent); }
-button.danger { color: var(--bad); }
+button.danger { color: var(--bad); border-color: var(--bad); }
+button.danger:hover { background: var(--bad-bg); }
 button.link { border: none; background: none; padding: 0; color: var(--accent); }
 button.link:hover { text-decoration: underline; background: none; }
 input[type=text], input[type=number], input[type=password], select, textarea {
@@ -136,6 +137,7 @@ details.adv > summary { cursor: pointer; font-weight: 600; margin: 6px 0 14px; }
 .badge.bad { background: var(--bad-bg); color: var(--bad); }
 
 .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.head > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* --- dashboard --- */
@@ -143,8 +145,15 @@ details.adv > summary { cursor: pointer; font-weight: 600; margin: 6px 0 14px; }
 .summary-line b { color: var(--text-primary); }
 .grid > .card { margin-top: 0; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 16px; }
-.item-card { display: flex; flex-direction: column; gap: 10px; color: inherit; cursor: pointer; transition: border-color .15s; }
-.item-card:hover { border-color: var(--accent); text-decoration: none; }
+.item-card { min-width: 0; display: flex; flex-direction: column; gap: 10px; position: relative; transition: border-color .15s; }
+.item-card:hover { border-color: var(--accent); }
+/* the title link covers the card, so a click anywhere opens it; the buttons sit above it */
+.item-card a.title { color: inherit; }
+.item-card a.title::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius); }
+.item-card a.title:focus-visible::after { outline: 2px solid var(--accent); }
+.card-actions { position: relative; z-index: 1; margin-top: auto; align-self: flex-start; }
+.card-actions button, .card-actions .btn { padding: 4px 10px; font-size: 13px; }
+.one-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-card.paused { opacity: .65; }
 .item-card .title { font-weight: 650; font-size: 16px; }
 .item-card .q { font-size: 13px; color: var(--text-secondary); }
@@ -153,7 +162,7 @@ details.adv > summary { cursor: pointer; font-weight: 600; margin: 6px 0 14px; }
 .kv b { color: var(--text-primary); font-weight: 600; }
 .delta-up { color: var(--bad); }
 .delta-down { color: var(--good); }
-.add-card { display: flex; align-items: center; justify-content: center; min-height: 190px; border-style: dashed; color: var(--text-secondary); font-weight: 600; font-size: 15px; }
+.add-card { display: flex; align-items: center; justify-content: center; min-height: 72px; align-self: start; border-style: dashed; color: var(--text-secondary); font-weight: 600; font-size: 15px; }
 .add-card:hover { color: var(--accent); }
 .spark { width: 100%; height: 44px; display: block; }
 .legend-inline > span { white-space: nowrap; }
@@ -230,9 +239,9 @@ pre.log { background: var(--surface-1); border: 1px solid var(--border); border-
 @media (max-width: 640px) {
   main { padding: 14px; }
   .top { padding: 10px 14px; gap: 10px; }
-  .status { margin-left: 0; width: 100%; }
+  .status { margin-left: 0; width: 100%; flex-wrap: wrap; }
   .timeline .when { width: 110px; }
-  .grid { grid-template-columns: 1fr; }
+  .grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (forced-colors: active) {
   .swatch, .dot { forced-color-adjust: none; }
