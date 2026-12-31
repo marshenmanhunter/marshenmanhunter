@@ -60,7 +60,13 @@ def pick(group: Listing, variants: list[dict], flt: ListingFilter, include_shipp
     """(the listing priced as its best matching option, note). None when no option fits."""
     labels = option_labels(variants)  # what differs, for titles
     details = [", ".join(f"{n}: {v}" for n, v in _aspects(raw).items()) for raw in variants]  # everything, for filters
+    titles = [str(raw.get("title") or "") for raw in variants]
+    if not any(labels) and len(set(titles)) > 1:  # no details, but each option has its own title
+        labels, details = titles, titles
     every = " | ".join(details)
+    if len(variants) > 1 and not any(labels):
+        # options with no details that differ: picking one would just pick the cheapest
+        return None, "multi-option listing whose options eBay does not describe"
     best: Listing | None = None
     sold_out = 0
     for raw, label, detail in zip(variants, labels, details):
@@ -93,12 +99,28 @@ def pick(group: Listing, variants: list[dict], flt: ListingFilter, include_shipp
     return None, f"no option matches your filters (options: {shown}{more})"
 
 
+def lookup(gid: str, shown_total: float, source, store, now: datetime) -> tuple[list[dict], bool]:
+    """A group's options, from the cache when fresh. Returns (options, whether eBay was called).
+    A failed lookup is remembered for an hour (as no options) so a gone listing does not cost a
+    call every scan. Raises on failure."""
+    cached = store.variation_cache_get(gid)
+    if cached and cached["ts"] >= now - timedelta(hours=CACHE_HOURS) and (
+            not cached["variants"] or abs((cached["shown_total"] or 0) - shown_total) < 0.005):
+        return cached["variants"], False
+    try:
+        variants = source.variations(gid)
+    except Exception:
+        store.variation_cache_put(gid, now - timedelta(hours=CACHE_HOURS - 1), shown_total, [])
+        raise
+    store.variation_cache_put(gid, now, shown_total, variants)
+    return variants, True
+
+
 def resolve(seen: dict[str, Listing], raws: dict[str, dict], flt: ListingFilter, source, store, now: datetime,
             include_shipping: bool, max_lookups: int = MAX_LOOKUPS) -> int:
     """Replace each multi-option listing in `seen` with its best matching option, in place.
     Listings that stay unresolved get a note saying why. Returns how many lookups hit eBay."""
     lookups = 0
-    fresh_after = now - timedelta(hours=CACHE_HOURS)
     for iid, group in list(seen.items()):
         if not group.is_variation_group:
             continue
@@ -106,23 +128,21 @@ def resolve(seen: dict[str, Listing], raws: dict[str, dict], flt: ListingFilter,
         if not gid:
             seen[iid] = replace(group, group_note="multi-option listing without a group id")
             continue
-        variants = None
         cached = store.variation_cache_get(gid)
-        if cached and cached["ts"] >= fresh_after and abs((cached["shown_total"] or 0) - group.total) < 0.005:
-            variants = cached["variants"]
-        elif lookups >= max_lookups:
+        if lookups >= max_lookups and not cached:
             seen[iid] = replace(group, group_note=f"multi-option listing, options not looked up yet ({max_lookups} per scan)")
             continue
-        else:
-            try:
-                variants = source.variations(gid)
-            except Exception as exc:  # one failed lookup must not stop the scan
-                seen[iid] = replace(group, group_note=f"multi-option listing, option lookup failed: {exc}"[:200])
-                continue
-            finally:
-                lookups += 1
-            store.variation_cache_put(gid, now, group.total, variants)
-        best, note = pick(group, variants or [], flt, include_shipping)
+        try:
+            variants, fetched = lookup(gid, group.total, source, store, now)
+        except Exception as exc:  # one failed lookup must not stop the scan
+            lookups += 1
+            seen[iid] = replace(group, group_note=f"multi-option listing, option lookup failed: {exc}"[:200])
+            continue
+        lookups += int(fetched)
+        if not variants:
+            seen[iid] = replace(group, group_note="multi-option listing, eBay returned no options")
+            continue
+        best, note = pick(group, variants, flt, include_shipping)
         seen[iid] = best if best else replace(group, group_note=note)
     return lookups
 

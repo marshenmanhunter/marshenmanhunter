@@ -30,10 +30,11 @@ from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, quote_plus, urlparse
 
-from . import __version__, configedit, notify, variations
+from . import __version__, configedit, notify, variations, verify
 from .config import MARKETPLACE_CURRENCY, AppConfig, build_item, credential_problems, load_config, mask, slugify
 from .ebay import EbayAuthError, EbayClient, EbayError
 from .listing import ListingFilter, normalize, reason_key
@@ -595,7 +596,13 @@ class App:
         search = (min(pages_needed, item.max_pages) + (0 if complete else 1)) * scans
         # each multi-option listing is looked up again after CACHE_HOURS, or sooner if its price moves
         options = groups * min(scans, 24 / variations.CACHE_HOURS) if item.check_variations else 0
-        return round(search + options)
+        # the cheap end is checked in batches of 20, each result reused for STOCK_CACHE_HOURS;
+        # new listings between checks add a call now and then
+        checks = 0
+        if item.check_stock or item.check_variations:
+            per_round = math.ceil(verify.MAX_PER_SCAN / 20)
+            checks = per_round * min(scans, 24 / verify.STOCK_CACHE_HOURS) + scans * 0.5
+        return round(search + options + checks)
 
     def test_search(self, body: dict) -> dict:
         cfg = self.cfg()
@@ -624,19 +631,22 @@ class App:
                 raws[l.item_id] = raw
         flt = ListingFilter(item.require_words, item.all_excludes(), cfg.currency, item.min_price, item.max_price)
         groups = sum(1 for l in seen.values() if l.is_variation_group)
-        if item.check_variations and groups:
-            store = self.store(cfg)
-            before = client.calls
-            try:  # same lookups (and cache) as a scan, capped so a preview stays cheap
-                variations.resolve(seen, raws, flt, client, store, datetime.now(timezone.utc), item.include_shipping,
-                                   max_lookups=15)
-            finally:
-                store.close()
-                self.svc.add_calls(client.calls - before)
-        kept, excluded = [], []
-        for l in seen.values():
-            r = flt.reject_reason(l)
-            (excluded.append((l, r)) if r else kept.append(l))
+        store = self.store(cfg)
+        before = client.calls
+        now = datetime.now(timezone.utc)
+        check = SimpleNamespace(kept=[], excluded=[], verified=set(), stock={}, priced_by_option=0,
+                                option_lookups=0, unbuyable=0, warnings=[])
+        try:  # same lookups (and cache) as a scan, capped so a preview stays cheap
+            if item.check_variations and groups:
+                variations.resolve(seen, raws, flt, client, store, now, item.include_shipping, max_lookups=15)
+            for l in seen.values():
+                r = flt.reject_reason(l)
+                (check.excluded.append((l, r)) if r else check.kept.append(l))
+            verify.run(check, client, store, item, flt, now)  # sold-out listings and hidden options
+        finally:
+            store.close()
+            self.svc.add_calls(client.calls - before)
+        kept, excluded = check.kept, check.excluded
         sample = [l for l in kept if l.item_id in main_ids]
         s = summarize([l.total for l in sample])
         reasons: dict[str, int] = {}
@@ -663,11 +673,15 @@ class App:
             "cheapest": [li(l) for l in sorted(kept, key=lambda l: l.total)[:12]],
             "excluded_examples": [li(l, r) for l, r in sorted(excluded, key=lambda x: x[0].total)[:15]],
             "calls": client.calls,
-            "option_groups": groups,
+            "option_groups": sum(1 for l in kept if l.variant_id) + sum(
+                1 for _, r in excluded if r.startswith(("no option matches", "multi-option", "every option"))),
             "priced_by_option": sum(1 for l in kept if l.variant_id),
+            "unbuyable": check.unbuyable,
+            "check_warnings": check.warnings,
             "pages_needed": min(pages_needed, 50),
             "max_pages": item.max_pages,
-            "calls_per_day": self._calls_per_day(item, pages_needed, result.complete, groups),
+            "calls_per_day": self._calls_per_day(item, pages_needed, result.complete,
+                                                 groups + check.priced_by_option),
             "min_sample": item.min_sample,
             "currency": cfg.currency,
         }

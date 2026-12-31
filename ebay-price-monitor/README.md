@@ -578,9 +578,9 @@ A listing is a **deal** when all of these hold:
 Anything failing the seller or "too cheap" rules becomes **check carefully**. It shows in the scan output and only gets pushed when `notify_suspicious: true`. Each listing alerts once, then again only if its price drops another 3%.
 
 
-**Sold-out listings.** eBay search sometimes returns listings that are out of stock. Before alerting, pricewatch looks up the stock of every possible deal (1 API call per 20 deals, at most 2 per scan). Sold-out and ended listings move to the item's Filtered out tab, never alert, and never count as sales. A deal with little stock gets an "only 1 left" note. If the lookup fails, alerts still go out and the scan says the stock check failed. Turn it off per item under Edit > "Skip sold-out listings".
+**The cheap end gets checked with eBay.** Search results are summaries. They show sold-out listings, ended listings, and single options of multi-option listings (usually the cheapest option) without saying so. All of these land at the cheap end, right where deals and the price stats look. So before any stats, pricewatch looks up the 20 cheapest clean listings and everything 10% or more below the median (up to 80 per scan, 20 per API call, each result reused for 2 hours). Sold-out and ended listings go to Filtered out with "out of stock" or "listing ended". They never count toward the stats, never alert, and never count as sales.
 
-**Listings with options.** A listing that sells several options (64GB, 512GB, 1TB, or colors) shows its cheapest option's price in search, so it used to be filtered out. Now pricewatch looks up the options (1 API call per listing, reused for 6 hours or until its price changes) and prices the listing at the cheapest in-stock option that passes your required and excluded words. Its title gets the option in brackets, like `[Storage: 512GB]`. Sizes and numbers in your words ("512", "1TB") must match the option itself, because titles often list every option. If no option fits, the listing stays in Filtered out with its options listed. Turn it off per item under Edit > "Price multi-option listings by the option you want".
+**Listings with options.** A listing that sells several options (64GB, 512GB, 1TB, or colors) shows its cheapest option's price in search. pricewatch looks up the options (1 API call per listing, reused for 6 hours or until its price changes) and prices the listing at the cheapest in-stock option that passes your required and excluded words. This covers listings eBay marks as multi-option and listings the check above finds to be one option of a group. Its title gets the option in brackets, like `[Storage: 512GB]`. Sizes and numbers in your words ("512gb", "1TB") must match the option itself, because titles often list every option. "512gb" matches "512 GB". If no option fits, or eBay gives no way to tell the options apart, the listing goes to Filtered out with the reason. Turn either check off per item under Edit: "Skip sold-out listings" and "Price multi-option listings by the option you want".
 ## Tuning
 
 - **No alerts ever:** check for "learning" or "only N were fetched" warnings in `run` output. Narrow the query, add `min_price`/`max_price`, or raise `max_pages`.
@@ -605,6 +605,7 @@ pricewatch/
   web.py       the web page's server and API
   updater.py   the Update button: checks GitHub for new versions and swaps the container
   variations.py  prices multi-option listings by the option you watch
+  verify.py    checks the cheap end with eBay: stock, ended listings, hidden options
   configedit.py  saves changes from the web page
   web/         the web page itself (HTML, CSS, JavaScript, no outside libraries)
 scheduling/
