@@ -184,6 +184,7 @@ def run_item(
 
     # the cheap end of search results hides sold-out listings and options in disguise: check them
     verify.run(rep, source, store, item, flt, now)
+    verify.dedupe(rep)
 
     sample = [l for l in rep.kept if l.item_id in main_ids]
     if len(sample) >= item.min_sample:

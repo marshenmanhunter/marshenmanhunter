@@ -7,7 +7,36 @@ from dataclasses import dataclass, field
 from typing import Any
 
 FOR_PARTS_CONDITION_ID = 7000
-SIZE_WORD = re.compile(r"^\d+(\.\d+)?\s*[a-z]{0,4}$")  # 512, 1tb, 256 gb, 6.5in
+SIZE_WORD = re.compile(r"^(\d+(?:\.\d+)?)\s*([a-z]{0,4})$")  # 512, 1tb, 256 gb, 6.5in
+
+
+BYTE_UNITS = {"kb", "mb", "gb", "tb"}
+
+
+def _has_word(text: str, word: str) -> bool:
+    """Is `word` in `text`? Sizes match whole: "32gb" matches "32GB=2x16GB" and "32 GB", not "132GB"
+    or "8GB"; "512" matches "512GB", not "5120"."""
+    m = SIZE_WORD.match(word.strip())
+    if m:
+        num, unit = m.groups()
+        tail = rf"\s*{re.escape(unit)}(?![a-z])" if unit else r"(?![\d.])"
+        return re.search(rf"(?<![\d.]){re.escape(num)}{tail}", text) is not None
+    return word in text or word.replace(" ", "") in text.replace(" ", "")
+
+
+def _picks_option(word: str, labels: str) -> bool:
+    """Does `word` choose between options? Yes when an option names it, or when it is a size and
+    the options differ by sizes of that unit (so "512gb" picks even when the 512GB option is gone)."""
+    if _has_word(labels, word):
+        return True
+    m = SIZE_WORD.match(word.strip())
+    if not m:
+        return False
+    unit = m.group(2)
+    if unit:
+        units = "(?:kb|mb|gb|tb)" if unit in BYTE_UNITS else re.escape(unit)  # "1tb" vs options in GB
+        return re.search(rf"\d\s*{units}(?![a-z])", labels) is not None
+    return re.search(r"\d", labels) is not None
 
 
 @dataclass
@@ -29,7 +58,7 @@ class Listing:
     variant_id: str | None = None  # the option this price comes from, for multi-option listings
     variant_label: str | None = None  # e.g. "Storage: 512GB, Color: White"
     variant_aspects: str | None = None  # all details of the chosen option ("Brand: Valve, Storage: 512GB, ...")
-    variant_options: str | None = None  # all details of every option, so filters know which words name options
+    variant_options: str | None = None  # what differs, for every option ("Storage: 64GB | Storage: 512GB")
     group_note: str | None = None  # why a multi-option listing could not be priced
 
 
@@ -144,25 +173,22 @@ class ListingFilter:
         if listing.is_variation_group:
             return listing.group_note or "multi-option listing (shown price is the cheapest option)"
         title = _clean(listing.title)
-        all_options = all_options if all_options is not None else listing.variant_options
-        option_label = option_label if option_label is not None else listing.variant_aspects
-        options = _clean(all_options) if all_options else ""
-        own = _clean(option_label or "")
-        numeric_options = bool(options) and any(
-            re.search(r"\d", part.split(":", 1)[-1]) for part in re.split(r"[|,]", options))
+        # For one option of a multi-option listing: `labels` holds what differs between the options
+        # ("Capacity: 8GB | Capacity: 16GB | Capacity: 32GB"), `own` this option's part of it, and
+        # `own_all` every detail of this option, shared ones included.
+        labels = _clean(all_options if all_options is not None else (listing.variant_options or ""))
+        own = _clean(option_label if option_label is not None else (listing.variant_label or ""))
+        own_all = _clean(listing.variant_aspects or "")
         for word in self.require:
-            # A word that names an option ("512" when options are 64GB/512GB/1TB) must be in this
-            # option. So must a size or number when the options differ by numbers, even if no option
-            # has it: the title often lists options that are sold out or gone.
-            names_option = word in options or (numeric_options and SIZE_WORD.match(word) is not None)
-            if options and names_option:
-                if word.replace(" ", "") not in own.replace(" ", ""):  # "512gb" matches "512 GB"
+            # A word that picks between options must be in this option's own part. Details every
+            # option shares often list every size ("Capacity: 8GB 16GB 32GB"), so they cannot count.
+            if labels and _picks_option(word, labels):
+                if not _has_word(own, word):
                     return f"option is not '{word}'"
-            elif word not in title:
+            elif word not in title and not (own_all and _has_word(own_all, word)):
                 return f"missing '{word}'"
         for word, rx in self.exclude:
-            names_option = bool(rx.search(options)) or (numeric_options and SIZE_WORD.match(_clean(word)) is not None)
-            if options and names_option:
+            if labels and (rx.search(labels) or _picks_option(_clean(word), labels)):
                 if rx.search(own) or rx.search(own.replace(" ", "")):
                     return f"option is '{word}'"
             elif rx.search(title):

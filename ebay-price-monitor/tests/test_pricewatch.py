@@ -1743,3 +1743,120 @@ class UnreadableOptionsTest(unittest.TestCase):
         rep = run_item(self.item, self.src, self.store, T0, "USD")
         self.assertIn("v1|781|0", self.ids(rep))
         self.assertIsNone(self.reason(rep, "v1|781|0"))
+
+
+def ram_option(gid, vid, price, cap, shared=()):
+    aspects = [{"name": "Brand", "value": "ADATA"}, {"name": "Gesamtkapazität", "value": cap},
+               {"name": "Busgeschwindigkeit", "value": "DDR5-4800"}] + list(shared)
+    return {"itemId": f"v1|{gid}|{vid}", "title": "ADATA 8GB 16GB 32GB DDR5 SO-DIMM LOT",
+            "price": {"value": f"{price:.2f}", "currency": "USD"}, "localizedAspects": aspects,
+            "estimatedAvailabilities": [{"estimatedAvailabilityStatus": "IN_STOCK"}]}
+
+
+class SharedDetailsTest(unittest.TestCase):
+    """From a live scan: '32GB ddr5' alerted on 8GB options because a detail every option shares
+    ("Kapazität: 8GB 16GB 32GB") named 32GB."""
+
+    def setUp(self):
+        from pricewatch.listing import ListingFilter, normalize
+
+        self.flt = ListingFilter(["32gb", "ddr5"], [], "USD")
+        self.group = normalize(raw(820368382120, 144.11, title="ADATA 8GB 16GB 32GB DDR5 RAM 4800MHz SO-DIMM for Laptop LOT"))
+        self.shared = [{"name": "Kapazität", "value": "8GB 16GB 32GB"}, {"name": "Typ", "value": "DDR5"}]
+
+    def pick(self, options, flt=None):
+        from pricewatch.variations import pick
+
+        return pick(self.group, options, flt or self.flt, True)
+
+    def test_shared_detail_listing_every_size_does_not_pass_the_8gb_option(self):
+        best, _ = self.pick([ram_option(1, 1, 144.11, "8GB=1×8GB", self.shared),
+                             ram_option(1, 2, 250, "16GB=1×16GB", self.shared),
+                             ram_option(1, 3, 420, "32GB=2×16GB", self.shared)])
+        self.assertEqual((best.total, best.variant_label), (420, "Gesamtkapazität: 32GB=2×16GB"))
+
+    def test_no_32gb_option_means_no_match(self):
+        best, note = self.pick([ram_option(1, 1, 144.11, "8GB=1×8GB", self.shared),
+                                ram_option(1, 2, 250, "16GB=1×16GB", self.shared)])
+        self.assertIsNone(best)
+        self.assertIn("no option matches", note)
+
+    def test_kit_labels_from_the_log(self):
+        def kit(vid, price, cap):
+            return {"itemId": f"v1|176454774187|{vid}", "title": "Patriot Viper Venom DDR5",
+                    "price": {"value": f"{price:.2f}", "currency": "USD"},
+                    "localizedAspects": [{"name": "Capacity", "value": cap}, {"name": "Total Capacity", "value": "16GB 32GB 64GB"}]}
+        best, _ = self.pick([kit(1, 231.99, "16GB (2 x 8GB) 5600MT/s CL40 - Dual Kit"),
+                             kit(2, 389.99, "32GB (2 x 16GB) 6000MT/s CL30 - Dual Kit"),
+                             kit(3, 700, "64GB (2 x 32GB) 6000MT/s CL30 - Dual Kit")])
+        self.assertEqual(best.total, 389.99)
+
+    def test_spaced_size_and_whole_numbers(self):
+        from pricewatch.listing import _has_word
+
+        self.assertTrue(_has_word("capacity per module: 32 gb ddr5", "32gb"))
+        self.assertFalse(_has_word("capacity: 132gb", "32gb"))
+        self.assertFalse(_has_word("8gb=1×8gb", "32gb"))
+        self.assertTrue(_has_word("storage: 512gb", "512"))
+        self.assertFalse(_has_word("speed: 5120", "512"))
+
+    def test_shared_size_still_passes_when_options_differ_by_speed(self):
+        opts = [ram_option(1, 1, 300, "32GB=2×16GB"), ram_option(1, 2, 340, "32GB=2×16GB")]
+        opts[1]["localizedAspects"][2]["value"] = "DDR5-5600"
+        best, _ = self.pick(opts)
+        self.assertEqual(best.total, 300)  # every option is 32GB: the shared detail counts
+
+    def test_terabyte_word_against_gigabyte_options(self):
+        from pricewatch.listing import ListingFilter
+
+        flt = ListingFilter(["oled"], ["1tb"], "USD")
+        self.group = self.group.__class__(**{**self.group.__dict__, "title": "Steam Deck OLED 512GB 1TB"})
+        opts = [dict(variant(2, 520, "512GB"), itemId="v1|9|2"), dict(variant(1, 300, "64GB"), itemId="v1|9|1")]
+        best, _ = self.pick(opts, flt)
+        self.assertEqual(best.total, 300)  # "1tb" in the title does not sink the GB options
+
+
+class DuplicateOptionTest(unittest.TestCase):
+    def test_same_option_twice_counts_once(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = Store(os.path.join(tmp.name, "t.db"))
+        self.addCleanup(store.close)
+        src = FakeSource()
+        opts = [dict(variant(1, 300, "64GB"), itemId="v1|777|1"), dict(variant(3, 520, "512GB"), itemId="v1|777|3")]
+        group = dict(GROUP_RAW, title="Steam Deck OLED 512GB 64GB")
+        option = raw(777, 300, title="Steam Deck OLED 512GB 64GB")
+        option["itemId"] = "v1|777|1"  # the same listing again, as one of its options
+        src.listings = [raw(i, 600 + i) for i in range(30)] + [group, option]
+        src.variations = lambda gid: opts
+        src.availability = lambda ids: {i: {"status": "IN_STOCK", "qty": 3, "ended": False, "group_id": None} for i in ids}
+        item = build_item({}, {"name": "Deck", "query": "steam deck oled", "require_words": ["oled", "512gb"], "baseline": "asking"})
+        rep = run_item(item, src, store, T0, "USD")
+        chosen = [l for l in rep.kept if l.variant_id == "v1|777|3"]
+        self.assertEqual(len(chosen), 1)
+        self.assertIn("same option as another listing in these results", [r for _, r in rep.excluded])
+
+
+class QuietServerTest(unittest.TestCase):
+    def test_disconnects_are_not_printed(self):
+        import contextlib
+        import io as _io
+        import sys as _sys
+
+        from pricewatch.web import QuietServer
+
+        srv = QuietServer.__new__(QuietServer)
+        err = _io.StringIO()
+        with contextlib.redirect_stderr(err):
+            try:
+                raise ConnectionResetError(104, "Connection reset by peer")
+            except ConnectionResetError:
+                srv.handle_error(None, ("192.168.1.2", 5000))
+        self.assertEqual(err.getvalue(), "")
+        out = _io.StringIO()
+        with contextlib.redirect_stderr(out):
+            try:
+                raise ValueError("real bug")
+            except ValueError:
+                srv.handle_error(None, ("192.168.1.2", 5000))
+        self.assertIn("real bug", out.getvalue())

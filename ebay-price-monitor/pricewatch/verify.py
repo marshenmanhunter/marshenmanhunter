@@ -54,6 +54,27 @@ def targets(kept: list[Listing], done: set[str]) -> list[Listing]:
     return [l for l in want if l.item_id not in done]
 
 
+DUPLICATE = "same option as another listing in these results"
+
+
+def dedupe(rep) -> None:
+    """Search can return one multi-option listing twice (as the group and as one of its options).
+    Once both are priced by the same option they are one listing: keep the first, so it counts once
+    in the stats and alerts once."""
+    seen: set[str] = set()
+    kept, dupes = [], []
+    for l in rep.kept:
+        key = lookup_id(l)
+        if key in seen:
+            dupes.append((l, DUPLICATE))
+        else:
+            seen.add(key)
+            kept.append(l)
+    if dupes:
+        rep.kept = kept
+        rep.excluded.extend(dupes)
+
+
 def run(rep, source, store, item, flt: ListingFilter, now: datetime) -> None:
     """Verify in rounds: removing a sold-out listing brings the next cheapest into view."""
     if not hasattr(source, "availability") or not (item.check_stock or item.check_variations):

@@ -59,11 +59,13 @@ def option_labels(variants: list[dict]) -> list[str]:
 def pick(group: Listing, variants: list[dict], flt: ListingFilter, include_shipping: bool) -> tuple[Listing | None, str]:
     """(the listing priced as its best matching option, note). None when no option fits."""
     labels = option_labels(variants)  # what differs, for titles
-    details = [", ".join(f"{n}: {v}" for n, v in _aspects(raw).items()) for raw in variants]  # everything, for filters
+    details = [", ".join(f"{n}: {v}" for n, v in _aspects(raw).items()) for raw in variants]  # everything
     titles = [str(raw.get("title") or "") for raw in variants]
     if not any(labels) and len(set(titles)) > 1:  # no details, but each option has its own title
         labels, details = titles, titles
-    every = " | ".join(details)
+    if len(variants) == 1:  # nothing to tell apart: the one option's details are all its own
+        labels = details
+    every = " | ".join(l for l in labels if l)  # what tells the options apart, for filters
     if len(variants) > 1 and not any(labels):
         # options with no details that differ: picking one would just pick the cheapest
         return None, "multi-option listing whose options eBay does not describe"

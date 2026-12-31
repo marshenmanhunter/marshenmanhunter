@@ -681,6 +681,7 @@ class App:
                 r = flt.reject_reason(l)
                 (check.excluded.append((l, r)) if r else check.kept.append(l))
             verify.run(check, client, store, item, flt, now)  # sold-out listings and hidden options
+            verify.dedupe(check)
         finally:
             store.close()
             self.svc.add_calls(client.calls - before)
@@ -972,9 +973,21 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, self.app.test_search(self._body()))
 
 
+class QuietServer(ThreadingHTTPServer):
+    """A browser closing a connection early (a closed tab, a phone going to sleep) is normal, not an
+    error: skip the traceback for it. Real errors still print."""
+
+    def handle_error(self, request, client_address):
+        import sys
+
+        if isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def make_server(svc, host: str, port: int) -> ThreadingHTTPServer:
     handler = type("BoundHandler", (Handler,), {"app": App(svc)})
-    server = ThreadingHTTPServer((host, port), handler)
+    server = QuietServer((host, port), handler)
     server.daemon_threads = True
     return server
 
