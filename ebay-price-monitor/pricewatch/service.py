@@ -27,10 +27,9 @@ from pathlib import Path
 
 import yaml
 
-from . import notify
+from . import models, notify
 from .config import AppConfig, ConfigError, credential_problems, load_config
 from .ebay import AUTH_HELP, EbayAuthError, EbayClient, EbayError
-from .monitor import run_item
 from .report import format_scan
 from .store import Store
 
@@ -344,23 +343,32 @@ class Service:
                 now = datetime.now(timezone.utc).replace(microsecond=0)
                 before = client.calls
                 try:
-                    rep = run_item(item, client, store, now, cfg.currency, cfg.marketplace)
+                    scans = models.scan_any(item, client, store, now, cfg.currency, cfg.marketplace)
                 except (EbayError, OSError) as exc:
                     print(f"== {item.name} ==\nerror: {exc}\n")
                     store.record_error(item.key, now, str(exc), client.calls - before)
                     self.failing[item.key] = str(exc)
                     continue
-                self.failing.pop(item.key, None)
-                print(format_scan(rep, cfg.currency))
-                if rep.new_alerts and not self.no_notify:
-                    errors, undelivered = notify.send(cfg, item, rep.new_alerts)
-                    for err in errors:
-                        print(f"notify error: {err}")
-                    for c in undelivered:
-                        store.forget_alert(item.key, c.listing.item_id, c.kind)
-                    if undelivered:
-                        print(f"{len(undelivered)} alert(s) reached nobody. The next scan sends them again.")
-                print()
+                failed = [sc.error for sc in scans if sc.error]
+                if failed and len(failed) == len(scans):
+                    self.failing[item.key] = failed[0]
+                else:
+                    self.failing.pop(item.key, None)
+                for sc in scans:  # one per tracked model, or just the item
+                    if sc.rep is None:
+                        print(f"== {sc.item.name} ==\nerror: {sc.error}\n")
+                        continue
+                    rep = sc.rep
+                    print(format_scan(rep, cfg.currency))
+                    if rep.new_alerts and not self.no_notify:
+                        errors, undelivered = notify.send(cfg, sc.item, rep.new_alerts)
+                        for err in errors:
+                            print(f"notify error: {err}")
+                        for c in undelivered:
+                            store.forget_alert(sc.item.key, c.listing.item_id, c.kind)
+                        if undelivered:
+                            print(f"{len(undelivered)} alert(s) reached nobody. The next scan sends them again.")
+                    print()
         finally:
             store.close()
             self.current_item = None

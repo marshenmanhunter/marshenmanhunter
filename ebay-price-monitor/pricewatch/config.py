@@ -103,9 +103,20 @@ class ItemConfig:
     notify_suspicious: bool = False
     check_stock: bool = True  # look up stock of deal candidates and skip sold-out ones (1 API call per 20)
     check_variations: bool = True  # price multi-option listings by the matching option (1 API call each, cached)
+    # Model tracking: split one search into models by an eBay item detail (aspect), each judged on its own
+    track_models: bool = False
+    model_aspect: str | None = None  # e.g. "Chipset/GPU Model"
+    model_category_id: str | None = None  # the category the aspect belongs to (aspect_filter needs it)
+    models: list[dict] = field(default_factory=list)  # [{"name": "RTX 4080 Super", "values": [...]}]
+    # Set only on the per-model copies the scanner builds. Never saved.
+    model_of: str | None = None  # the watch's name
+    model_name: str | None = None
+    aspect_filter: str | None = None
 
     @property
     def key(self) -> str:
+        if self.model_of:  # "--" never appears in a slug, so model keys cannot clash with watch keys
+            return f"{slugify(self.model_of)}--{slugify(self.model_name or '')}"
         return slugify(self.name)
 
     def search_signature(self, marketplace: str = "") -> str:
@@ -121,6 +132,8 @@ class ItemConfig:
             "" if self.max_price is None else f"{self.max_price:g}",
             self.item_location_country or "",
         ]
+        if self.aspect_filter:  # per-model searches only: plain watches keep their signature
+            parts.append(self.aspect_filter)
         return "|".join(parts)
 
     def all_excludes(self) -> list[str]:
@@ -140,6 +153,18 @@ class ItemConfig:
             raise ValueError(f"{self.name}: max_pages must be at least 1")
         if self.scan_every_minutes is not None and self.scan_every_minutes < 1:
             raise ValueError(f"{self.name}: scan_every_minutes must be at least 1")
+        if self.track_models and self.models:
+            if not self.model_aspect or not self.model_category_id:
+                raise ValueError(f"{self.name}: tracked models need the item detail and category they come from")
+            names = set()
+            for m in self.models:
+                name = str((m or {}).get("name") or "").strip()
+                values = [str(v) for v in (m or {}).get("values") or [] if str(v).strip()]
+                if not name or not values:
+                    raise ValueError(f"{self.name}: every tracked model needs a name and at least one value")
+                if not slugify(name) or slugify(name) in names:
+                    raise ValueError(f"{self.name}: model names must be different from each other: '{name}'")
+                names.add(slugify(name))
 
 
 ITEM_FIELDS = {f.name for f in fields(ItemConfig)}
@@ -172,6 +197,15 @@ def build_item(defaults: dict[str, Any], raw: dict[str, Any]) -> ItemConfig:
         merged.pop("category_id", None)
     if merged.get("category_id") is not None:
         merged["category_id"] = str(merged["category_id"])
+    for k in ("model_aspect", "model_category_id"):
+        if merged.get(k) in ("", None):
+            merged.pop(k, None)
+        else:
+            merged[k] = str(merged[k])
+    if merged.get("models"):
+        merged["models"] = [{"name": " ".join(str(m.get("name") or "").split()),
+                             "values": [str(v) for v in m.get("values") or [] if str(v).strip()]}
+                            for m in merged["models"] if isinstance(m, dict)]
     item = ItemConfig(**merged)
     item.validate()
     return item

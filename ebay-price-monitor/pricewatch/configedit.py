@@ -29,7 +29,9 @@ LOCK = threading.RLock()
 LIST_FIELDS = {"buying_options", "condition_ids", "require_words", "exclude_words"}
 FLOAT_FIELDS = {"min_price", "max_price", "deal_pct", "deal_min_z", "suspicious_pct", "min_seller_pct"}
 INT_FIELDS = {"max_pages", "min_sample", "min_seller_score", "sold_window_days", "sold_min_sample", "scan_every_minutes"}
-BOOL_FIELDS = {"enabled", "use_builtin_excludes", "include_shipping", "notify_suspicious", "check_stock", "check_variations"}
+BOOL_FIELDS = {"enabled", "use_builtin_excludes", "include_shipping", "notify_suspicious", "check_stock", "check_variations",
+               "track_models"}
+INTERNAL_FIELDS = {"model_of", "model_name", "aspect_filter"}  # set by the scanner on per-model copies only
 LABELS = {
     "query": "search", "min_price": "lowest price", "max_price": "highest price", "max_pages": "pages to fetch",
     "deal_pct": "deal threshold", "deal_min_z": "deal strength", "suspicious_pct": "too-good-to-be-true threshold",
@@ -148,7 +150,7 @@ def _coerce(k: str, v: Any) -> Any:
 def clean_values(defaults: dict | None, values: dict[str, Any]) -> dict[str, Any]:
     """Turn submitted form values into the smallest item entry: name, query, and only the
     settings that differ from the defaults. Raises ValueError with a readable message."""
-    unknown = set(values) - ITEM_FIELDS - {"default_exclude_words"}
+    unknown = (set(values) - ITEM_FIELDS - {"default_exclude_words"}) | (set(values) & INTERNAL_FIELDS)
     if unknown:
         raise ValueError(f"unknown setting(s): {', '.join(sorted(unknown))}")
     name = " ".join(str(values.get("name") or "").split())
@@ -216,7 +218,16 @@ def save_item(store, defaults: dict | None, old_key: str | None, values: dict[st
         now = _now()
         if old_key and old_key != new_key:
             store.move_history(old_key, new_key)
+            for m in current[old_key].get("models") or []:  # each tracked model's history follows the watch
+                store.move_history(f"{old_key}--{slugify(m.get('name', ''))}", f"{new_key}--{slugify(m.get('name', ''))}")
             store.add_event(new_key, "rename", f"renamed from '{current[old_key].get('name')}' to '{new['name']}'", now)
+        if old_key:
+            # a renamed model (same values, new name) keeps its history
+            before = {tuple(sorted(m.get("values") or [])): m.get("name", "") for m in current[old_key].get("models") or []}
+            for m in new.get("models") or []:
+                was = before.get(tuple(sorted(m.get("values") or [])))
+                if was and slugify(was) != slugify(m["name"]):
+                    store.move_history(f"{new_key}--{slugify(was)}", f"{new_key}--{slugify(m['name'])}")
         if old_key is None:
             store.add_event(new_key, "created", f"started watching '{new['query']}'", now)
         else:
@@ -257,7 +268,7 @@ def remove_item(store, key: str) -> None:
 
 def restore_item(store, defaults: dict | None, settings: dict[str, Any]) -> str:
     """Put an archived item back, from its saved settings."""
-    values = {k: v for k, v in settings.items() if k in ITEM_FIELDS}
+    values = {k: v for k, v in settings.items() if k in ITEM_FIELDS - INTERNAL_FIELDS}
     eff = effective_defaults(defaults)
     for k in LIST_FIELDS - {"exclude_words"}:
         values.setdefault(k, eff.get(k))

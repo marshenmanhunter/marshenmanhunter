@@ -10,6 +10,7 @@ Tables:
   events         item edits, renames, archives, search changes
   watch_items    the items you watch, managed from the web page (settings as JSON)
   item_meta      latest settings of every item, so a deleted item can be restored
+  model_discovery  per watch with tracked models: eBay's breakdown by item detail, and new models found
 
 No seller usernames or buyer data are stored. Only item ID, title, URL, image, condition,
 seller feedback numbers and price.
@@ -131,6 +132,16 @@ CREATE TABLE IF NOT EXISTS variation_cache (
     ts TEXT NOT NULL,
     shown_total REAL,
     variants TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS model_discovery (
+    watch_key TEXT PRIMARY KEY,
+    ok_ts TEXT,
+    tried_ts TEXT NOT NULL,
+    data TEXT,
+    known TEXT NOT NULL DEFAULT '[]',
+    new_models TEXT NOT NULL DEFAULT '[]',
+    error TEXT
 );
 
 CREATE TABLE IF NOT EXISTS item_meta (
@@ -514,6 +525,35 @@ class Store:
 
     def delete_watch_item(self, key: str) -> None:
         self.conn.execute("DELETE FROM watch_items WHERE item_key=?", (key,))
+        self.conn.commit()
+
+    # --- model discovery ------------------------------------------------------
+
+    def discovery_get(self, watch_key: str) -> dict | None:
+        r = self.conn.execute("SELECT * FROM model_discovery WHERE watch_key=?", (watch_key,)).fetchone()
+        if not r:
+            return None
+        return {"ok_ts": datetime.fromisoformat(r["ok_ts"]) if r["ok_ts"] else None,
+                "tried_ts": datetime.fromisoformat(r["tried_ts"]),
+                "data": json.loads(r["data"]) if r["data"] else None,
+                "known": json.loads(r["known"] or "[]"), "new_models": json.loads(r["new_models"] or "[]"),
+                "error": r["error"]}
+
+    def discovery_put(self, watch_key: str, ts: datetime, data: dict, known: list, new_models: list) -> None:
+        self.conn.execute(
+            "INSERT INTO model_discovery (watch_key, ok_ts, tried_ts, data, known, new_models, error)"
+            " VALUES (?,?,?,?,?,?,NULL) ON CONFLICT(watch_key) DO UPDATE SET ok_ts=excluded.ok_ts,"
+            " tried_ts=excluded.tried_ts, data=excluded.data, known=excluded.known,"
+            " new_models=excluded.new_models, error=NULL",
+            (watch_key, _iso(ts), _iso(ts), json.dumps(data), json.dumps(known), json.dumps(new_models)))
+        self.conn.commit()
+
+    def discovery_failed(self, watch_key: str, ts: datetime, error: str) -> None:
+        """Keep the last good breakdown; remember the failure and when it happened."""
+        self.conn.execute(
+            "INSERT INTO model_discovery (watch_key, tried_ts, error) VALUES (?,?,?)"
+            " ON CONFLICT(watch_key) DO UPDATE SET tried_ts=excluded.tried_ts, error=excluded.error",
+            (watch_key, _iso(ts), error[:500]))
         self.conn.commit()
 
     # --- reads --------------------------------------------------------------

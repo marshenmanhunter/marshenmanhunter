@@ -33,12 +33,14 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, quote_plus, urlparse
 
-from . import __version__, configedit, notify, variations, verify
+from . import __version__, configedit, models, notify, variations, verify
 from .config import MARKETPLACE_CURRENCY, AppConfig, ConfigError, build_item, credential_problems, load_config, mask
 from .ebay import EbayAuthError, EbayClient, EbayError
 from .listing import ListingFilter, normalize, reason_key
 from .stats import daily_medians, pct_change, summarize
 from .service import DAILY_CALL_LIMIT
+
+BUDGET_WARN = 4000  # warn before saving when all watches together would pass this many calls a day
 from .store import Store
 
 STATIC = Path(__file__).resolve().parent / "web"
@@ -200,9 +202,8 @@ class App:
                 last_ok = store.conn.execute(
                     "SELECT * FROM runs WHERE item_key=? AND error IS NULL ORDER BY id DESC LIMIT 1", (item.key,)
                 ).fetchone()
-                per_day = 86400 / svc.item_interval(item)
                 if item.enabled:
-                    est += (last_ok["api_calls"] if last_ok and last_ok["api_calls"] else item.max_pages) * per_day
+                    est += self._watch_calls_per_day(store, item)
                 runs = store.runs(item.key, since=since)
                 series = daily_medians([(r["ts"], r["median"]) for r in runs])
                 sold_series = daily_medians([(r["ts"], r["sold_median"]) for r in runs
@@ -230,12 +231,57 @@ class App:
                     "cheapest": _row(cheap[0]) if cheap else None,
                     "alerts_30d": alerts,
                     "outlier_count": last_ok["outliers"] if last_ok and "outliers" in last_ok.keys() else None,
+                    "models": self._model_rows(store, item, since) if models.tracking(item) else None,
                 })
             out["calls_est_day"] = round(est)
             current = {i.key for i in (cfg.items if cfg else [])}
-            out["archived"] = len([k for k in store.item_keys_with_history() if k not in current])
+            out["archived"] = len(self._archived_keys(store, current))
         finally:
             store.close()
+        return out
+
+    @staticmethod
+    def _archived_keys(store, current: set[str]) -> list[str]:
+        """Items with history you no longer watch. A tracked model's history ("watch--model") belongs to
+        its watch and is listed, restored and deleted with it."""
+        keys = store.item_keys_with_history()
+        parents = current | set(keys)
+        return [k for k in keys if k not in current and not ("--" in k and k.split("--", 1)[0] in parents)]
+
+    def _watch_calls_per_day(self, store, item) -> float:
+        """API calls a day for a saved watch, from its last good scan (each model's, for a watch
+        with tracked models), times scans a day."""
+        per_day = 86400 / self.svc.item_interval(item)
+        keys = [m.key for m in models.sub_items(item)] if models.tracking(item) else [item.key]
+        total = 0.0
+        for k in keys:
+            row = store.conn.execute(
+                "SELECT api_calls FROM runs WHERE item_key=? AND error IS NULL ORDER BY id DESC LIMIT 1", (k,)).fetchone()
+            total += (row["api_calls"] if row and row["api_calls"] else item.max_pages) * per_day
+        if models.tracking(item):
+            total += 1  # the daily breakdown
+        return total
+
+    def _model_rows(self, store, item, since) -> list[dict]:
+        """Per tracked model: daily median line, median, lowest price, listings and deals now."""
+        out = []
+        for sub, m in zip(models.sub_items(item), item.models):
+            runs = store.runs(sub.key, since=since)
+            last = store.conn.execute(
+                "SELECT * FROM runs WHERE item_key=? AND error IS NULL ORDER BY id DESC LIMIT 1", (sub.key,)).fetchone()
+            err = store.conn.execute("SELECT error, ts FROM runs WHERE item_key=? ORDER BY id DESC LIMIT 1", (sub.key,)).fetchone()
+            deals = store.conn.execute("SELECT COUNT(*) AS n FROM candidates WHERE run_id=? AND kind='deal'",
+                                       (last["id"],)).fetchone()["n"] if last else 0
+            series = daily_medians([(r["ts"], r["median"]) for r in runs if not r["error"]])
+            out.append({
+                "key": sub.key, "name": m["name"], "values": m["values"],
+                "median": last["median"] if last else None, "lowest": last["min"] if last else None,
+                "listings": last["sample_size"] if last else 0, "deals": deals,
+                "learning": bool(last["learning"]) if last and last["learning"] is not None else False,
+                "last_ts": last["ts"] if last else None,
+                "error": err["error"] if err and err["error"] else None,
+                "series": [[d.isoformat(), v] for d, v in series],
+            })
         return out
 
     def item_detail(self, key: str, days: int | None) -> dict:
@@ -249,6 +295,23 @@ class App:
                 raise ApiError(404, "no such item")
             name = item.name if item else (meta["name"] if meta else key)
             since = datetime.now(timezone.utc) - timedelta(days=days) if days else None
+            watched = item is not None
+            if item is None and meta is not None:  # an archived watch with tracked models keeps its model view
+                try:
+                    old = build_item(configedit.item_defaults(cfg.defaults), {
+                        k: v for k, v in json.loads(meta["settings"]).items()
+                        if k in configedit.ITEM_FIELDS - configedit.INTERNAL_FIELDS})
+                    item = old if models.tracking(old) else None
+                except (TypeError, ValueError):
+                    item = None
+            if item is not None and models.tracking(item):
+                rows = self._model_rows(store, item, since)
+                out = self._model_watch_detail(store, cfg, item, settings, meta, rows,
+                                               models.discovery_state(store, item), since)
+                if not watched:
+                    out.update(watched=False, enabled=False, next_scan_at=None, new_models=[])
+                return out
+            item = item if watched else None
             runs = [_row(r) for r in store.runs(key, since=since)]
             last_ok = store.conn.execute(
                 "SELECT * FROM runs WHERE item_key=? AND error IS NULL ORDER BY id DESC LIMIT 1", (key,)
@@ -315,6 +378,85 @@ class App:
             "currency": cfg.currency,
         }
 
+    def _model_watch_detail(self, store, cfg, item, settings, meta, model_rows, discovery, since) -> dict:
+        """A watch with tracked models: the usual page, with each tab's rows taken from every model
+        (each row says which model), plus one line and one table row per model."""
+        keys = [m["key"] for m in model_rows]
+        names = {m["key"]: m["name"] for m in model_rows}
+        q = ",".join("?" * len(keys))
+        lasts = {}
+        for k in keys:
+            r = store.conn.execute("SELECT * FROM runs WHERE item_key=? AND error IS NULL ORDER BY id DESC LIMIT 1", (k,)).fetchone()
+            if r:
+                lasts[k] = r
+
+        def tagged(rows):
+            out = [_row(r) for r in rows]
+            for r in out:
+                r["model"] = names.get(r.get("item_key"))
+            return out
+
+        outliers, cheapest, excluded, drops = [], [], [], []
+        for k, last in lasts.items():
+            outliers += tagged(store.conn.execute(
+                "SELECT c.*, l.title, l.url, l.image_url, l.condition, l.price, l.shipping, l.seller_score,"
+                " l.seller_pct, l.first_seen, l.first_total FROM candidates c"
+                " LEFT JOIN listings l ON l.item_key=c.item_key AND l.item_id=c.item_id"
+                " WHERE c.run_id=? ORDER BY c.pct_below DESC", (last["id"],)))
+            cheapest += tagged(store.conn.execute(
+                "SELECT * FROM listings WHERE item_key=? AND gone_at IS NULL AND COALESCE(status,'clean')='clean'"
+                " AND last_seen=? ORDER BY last_total LIMIT 25", (k, last["ts"])))
+            excluded += tagged(store.conn.execute(
+                "SELECT * FROM listings WHERE item_key=? AND status='excluded' AND last_seen=?"
+                " ORDER BY last_total LIMIT 150", (k, last["ts"])))
+            drops += tagged(store.conn.execute(
+                "SELECT * FROM listings WHERE item_key=? AND gone_at IS NULL AND COALESCE(status,'clean')='clean'"
+                " AND last_seen=? AND first_total > last_total ORDER BY (first_total - last_total) / first_total DESC"
+                " LIMIT 15", (k, last["ts"])))
+        sold = tagged(store.conn.execute(
+            f"SELECT * FROM listings WHERE item_key IN ({q}) AND gone_at IS NOT NULL AND gone_reason IS NULL"
+            " ORDER BY gone_at DESC LIMIT 40", keys)) if keys else []
+        events = [_row(r) for r in store.conn.execute(
+            f"SELECT * FROM events WHERE item_key IN (?{',?' * len(keys)}) ORDER BY ts DESC LIMIT 100", [item.key] + keys)]
+        alerts = tagged(store.conn.execute(
+            f"SELECT * FROM alert_log WHERE item_key IN ({q}) ORDER BY ts DESC LIMIT 100", keys)) if keys else []
+        runs = []
+        for k in keys:
+            for r in store.runs(k, since=since):
+                row = _row(r)
+                row["model"] = names[k]
+                runs.append(row)
+        runs.sort(key=lambda r: r["ts"])
+        total_runs = store.conn.execute(
+            f"SELECT COUNT(DISTINCT ts) AS n, MIN(ts) AS first FROM runs WHERE item_key IN ({q})", keys).fetchone()
+        site = EBAY_SITES.get(cfg.marketplace, "www.ebay.com")
+        src = settings or (json.loads(meta["settings"]) if meta else {"name": item.name, "query": item.query})
+        try:
+            form = configedit.form_values(cfg.defaults, src)
+        except (TypeError, ValueError):
+            form = None
+        outliers.sort(key=lambda r: -(r.get("pct_below") or 0))
+        cheapest.sort(key=lambda r: r.get("last_total") or 0)
+        cl = (discovery or {}).get("checklist") or {}
+        return {
+            "key": item.key, "name": item.name, "watched": True, "enabled": item.enabled,
+            "every": item.scan_every_minutes, "default_every": self.svc.interval_minutes(),
+            "next_scan_at": self.svc.next_due(item) if item.enabled else None,
+            "settings": src, "form": form,
+            "sold_window_days": item.sold_window_days, "sold_min_sample": item.sold_min_sample,
+            "baseline": item.baseline,
+            "ebay_url": f"https://{site}/sch/i.html?_nkw={quote_plus(src.get('query', ''))}",
+            "runs": runs, "run_count": total_runs["n"], "first_scan": total_runs["first"],
+            "outliers": outliers, "cheapest": cheapest[:25], "sold": sold, "excluded": excluded,
+            "drops": sorted(drops, key=lambda r: (r["last_total"] - r["first_total"]) / r["first_total"])[:15],
+            "events": events, "alerts": alerts, "currency": cfg.currency,
+            "models": model_rows, "model_aspect": item.model_aspect,
+            "models_left_out": cl.get("left_out"),
+            "new_models": (discovery or {}).get("new_models") or [],
+            "discovery_error": (discovery or {}).get("error"),
+            "discovery_ts": (discovery or {}).get("ok_ts"),
+        }
+
     def listing_detail(self, key: str, item_id: str) -> dict:
         cfg = self.cfg()
         store = self.store(cfg)
@@ -348,9 +490,7 @@ class App:
         out = []
         try:
             current = {i.key for i in (cfg.items if cfg else [])}
-            for key in store.item_keys_with_history():
-                if key in current:
-                    continue
+            for key in self._archived_keys(store, current):
                 meta = store.conn.execute("SELECT * FROM item_meta WHERE item_key=?", (key,)).fetchone()
                 stats = store.conn.execute(
                     "SELECT COUNT(*) AS n, MIN(ts) AS first, MAX(ts) AS last FROM runs WHERE item_key=?", (key,)
@@ -362,7 +502,7 @@ class App:
                     "key": key,
                     "name": meta["name"] if meta else key,
                     "query": json.loads(meta["settings"]).get("query") if meta else None,
-                    "restorable": meta is not None,
+                    "restorable": meta is not None and "--" not in key,  # a model's history restores with its watch
                     "runs": stats["n"], "first": stats["first"], "last": stats["last"],
                     "last_median": last["median"] if last else None,
                 })
@@ -522,6 +662,9 @@ class App:
         store = self.store(cfg)
         try:
             store.delete_history(key)
+            for k in store.item_keys_with_history():  # a tracked watch's models go with it
+                if k.startswith(key + "--"):
+                    store.delete_history(k)
         finally:
             store.close()
         return {"ok": True}
@@ -642,15 +785,70 @@ class App:
                 checks = verify.SINGLE_MAX_PER_SCAN * min(scans, 24 / verify.SINGLE_CACHE_HOURS) + scans * 2
         return round(search + options + checks)
 
+    def _form_item(self, cfg, body: dict):
+        try:
+            settings = configedit.clean_values(cfg.defaults, body.get("values") or {})
+            return build_item(configedit.item_defaults(cfg.defaults), settings)
+        except (TypeError, ValueError) as exc:
+            raise ApiError(400, str(exc)) from None
+
+    def models_discover(self, body: dict) -> dict:
+        """The "Track models" button: eBay's breakdown of this search by item detail, for the checklist."""
+        cfg = self.cfg()
+        if not (cfg.client_id and cfg.client_secret):
+            raise ApiError(400, "Add your eBay keys in Settings first.")
+        item = self._form_item(cfg, body)
+        client = EbayClient(cfg)
+        try:
+            d = models.discover(item, client, item.model_category_id if item.model_aspect else None)
+        except EbayAuthError:
+            raise ApiError(400, "eBay rejected your keys. Check them in Settings.") from None
+        except (EbayError, OSError) as exc:
+            raise ApiError(502, f"eBay breakdown failed: {exc}") from None
+        finally:
+            self.svc.add_calls(client.calls)
+        aspect = body.get("aspect") or item.model_aspect
+        if aspect and aspect not in {a["name"] for a in d["aspects"]}:
+            aspect = None
+        out = models.checklist(d, aspect)
+        out["calls"] = client.calls
+        return out
+
+    def models_estimate(self, body: dict) -> dict:
+        """Calls a day as you tick models, from the counts the breakdown already returned. No eBay call."""
+        cfg = self.cfg()
+        item = self._form_item(cfg, body)
+        if not models.tracking(item):
+            return {"models": [], "calls_per_day": 0, "calls_all_watches": None, "budget_warning": False}
+        counts = body.get("counts") or {}
+        cl = {"values": [{"value": str(k), "count": int(v or 0)} for k, v in counts.items()]}
+        store = self.store(cfg)
+        try:
+            rows, per_day = self._model_estimate(store, item, cl, EbayClient(cfg).stock_batch)
+            others = sum(self._watch_calls_per_day(store, i) for i in cfg.items if i.enabled and i.key != item.key)
+        finally:
+            store.close()
+        return {"models": rows, "calls_per_day": per_day, "calls_all_watches": round(others + per_day),
+                "budget_warning": others + per_day > BUDGET_WARN, "budget_limit": BUDGET_WARN,
+                "call_limit": DAILY_CALL_LIMIT}
+
+    def _model_estimate(self, store, item, checklist: dict, batch: bool) -> tuple[list[dict], int]:
+        """Calls a day with these models ticked, from eBay's listing counts per value."""
+        counts = {v["value"]: v["count"] for v in checklist.get("values") or []}
+        rows, total = [], 1.0  # the daily breakdown
+        for sub, m in zip(models.sub_items(item), item.models):
+            n = sum(counts.get(v, 0) for v in m["values"])
+            pages = max(1, math.ceil(n / 200))
+            calls = self._calls_per_day(sub, pages, pages <= sub.max_pages, 0, batch)
+            rows.append({"name": m["name"], "values": m["values"], "listings": n, "calls_per_day": calls})
+            total += calls
+        return rows, round(total)
+
     def test_search(self, body: dict) -> dict:
         cfg = self.cfg()
         if not (cfg.client_id and cfg.client_secret):
             raise ApiError(400, "Add your eBay keys in Settings first.")
-        try:
-            settings = configedit.clean_values(cfg.defaults, body.get("values") or {})
-            item = build_item(configedit.item_defaults(cfg.defaults), settings)
-        except (TypeError, ValueError) as exc:
-            raise ApiError(400, str(exc)) from None
+        item = self._form_item(cfg, body)
         client = EbayClient(cfg)
         try:
             result = client.search(item)
@@ -700,7 +898,27 @@ class App:
                 d["reason"] = reason
             return d
 
-        return {
+        out_models: dict[str, Any] = {}
+        if item.track_models:  # the checklist and the cost with models ticked, before saving
+            store = self.store(cfg)
+            before = client.calls
+            try:
+                d = models.discover(item, client, item.model_category_id if item.model_aspect else None)
+                cl = models.checklist(d, item.model_aspect if item.model_aspect in {a["name"] for a in d["aspects"]} else None)
+                out_models["checklist"] = cl
+                if models.tracking(item):
+                    rows, per_day = self._model_estimate(store, item, cl, client.stock_batch)
+                    others = sum(self._watch_calls_per_day(store, i) for i in cfg.items
+                                 if i.enabled and i.key != item.key)
+                    out_models.update(models=rows, calls_per_day=per_day, calls_all_watches=round(others + per_day),
+                                      budget_warning=others + per_day > BUDGET_WARN, budget_limit=BUDGET_WARN,
+                                      call_limit=DAILY_CALL_LIMIT)
+            except (EbayError, OSError) as exc:
+                out_models["checklist_error"] = f"eBay breakdown failed: {exc}"
+            finally:
+                store.close()
+                self.svc.add_calls(client.calls - before)
+        return {**{
             "total": result.total,
             "fetched": len(seen),
             "complete": result.complete,
@@ -723,7 +941,7 @@ class App:
                                                  groups + check.priced_by_option, client.stock_batch),
             "min_sample": item.min_sample,
             "currency": cfg.currency,
-        }
+        }, **out_models}
 
 
 ROUTES: list[tuple[str, re.Pattern, str]] = []
@@ -967,6 +1185,14 @@ class Handler(BaseHTTPRequestHandler):
     @route("POST", r"/api/test-notify")
     def r_test_notify(self, q):
         self._json(200, self.app.test_notify())
+
+    @route("POST", r"/api/models/discover")
+    def r_models_discover(self, q):
+        self._json(200, self.app.models_discover(self._body()))
+
+    @route("POST", r"/api/models/estimate")
+    def r_models_estimate(self, q):
+        self._json(200, self.app.models_estimate(self._body()))
 
     @route("POST", r"/api/test-search")
     def r_test_search(self, q):

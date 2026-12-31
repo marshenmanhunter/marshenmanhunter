@@ -252,14 +252,8 @@ function priceChart(runs, events, soldMin) {
   return wrap;
 }
 
-function drawChart(wrap, ask, sold, events) {
-  const W = Math.max(320, wrap.clientWidth), H = 280;
-  const M = { l: 62, r: W < 520 ? 96 : 116, t: 12, b: 28 };
-  const all = ask.concat(sold);
-  const t0 = Math.min(...all.map((p) => p.t)), t1 = Math.max(...all.map((p) => p.t));
-  const vals = [];
-  ask.forEach((p) => { vals.push(p.v); if (p.lo != null) vals.push(p.lo); if (p.hi != null) vals.push(p.hi); });
-  sold.forEach((p) => vals.push(p.v));
+/* One y-scale with round ticks, one time axis. Shared by both line charts. */
+function chartScale(W, H, M, t0, t1, vals, dailyLabels) {
   let v0 = Math.min(...vals), v1 = Math.max(...vals);
   const padv = (v1 - v0) * 0.06 || v1 * 0.05 || 1;
   v0 -= padv; v1 += padv;
@@ -270,24 +264,41 @@ function drawChart(wrap, ask, sold, events) {
   ticks = niceTicks(v0, v1, 6);
   const x = (t) => M.l + (t1 === t0 ? (W - M.l - M.r) / 2 : ((t - t0) / (t1 - t0)) * (W - M.l - M.r));
   const y = (v) => M.t + (1 - (v - v0) / (v1 - v0)) * (H - M.t - M.b);
+  const axes = () => {
+    const g = s("g", { class: "axis" });
+    ticks.forEach((v) => {
+      g.append(s("line", { class: "gridline", x1: M.l, x2: W - M.r, y1: y(v), y2: y(v) }));
+      g.append(s("text", { x: M.l - 8, y: y(v) + 4, "text-anchor": "end" }, money(v, { whole: v1 - v0 > 50 })));
+    });
+    const days = (t1 - t0) / 864e5;
+    const fit = Math.min(7, Math.floor((W - M.l - M.r) / 90));
+    // a daily line gets at most one label per day, so no date repeats
+    const nx = t1 === t0 ? 0 : dailyLabels ? Math.max(1, Math.min(Math.round(days), fit)) : Math.max(2, fit);
+    for (let i = 0; i <= nx; i++) {
+      const t = nx ? t0 + ((t1 - t0) * i) / nx : t0;
+      const d = new Date(t);
+      const lab = days < 2 && !dailyLabels ? d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : dayLabel(d);
+      g.append(s("text", { x: x(t), y: H - 8, "text-anchor": !nx ? "middle" : i === 0 ? "start" : i === nx ? "end" : "middle" }, lab));
+    }
+    g.append(s("line", { class: "baseline", x1: M.l, x2: W - M.r, y1: H - M.b, y2: H - M.b }));
+    return g;
+  };
+  return { x, y, axes };
+}
+
+function drawChart(wrap, ask, sold, events) {
+  const W = Math.max(320, wrap.clientWidth), H = 280;
+  const M = { l: 62, r: W < 520 ? 96 : 116, t: 12, b: 28 };
+  const all = ask.concat(sold);
+  const t0 = Math.min(...all.map((p) => p.t)), t1 = Math.max(...all.map((p) => p.t));
+  const vals = [];
+  ask.forEach((p) => { vals.push(p.v); if (p.lo != null) vals.push(p.lo); if (p.hi != null) vals.push(p.hi); });
+  sold.forEach((p) => vals.push(p.v));
+  const { x, y, axes } = chartScale(W, H, M, t0, t1, vals);
 
   const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img",
     "aria-label": "Price over time: asking median and likely-sold median. The scan history tab has the same numbers as a table." });
-  const g = s("g", { class: "axis" });
-  ticks.forEach((v) => {
-    g.append(s("line", { class: "gridline", x1: M.l, x2: W - M.r, y1: y(v), y2: y(v) }));
-    g.append(s("text", { x: M.l - 8, y: y(v) + 4, "text-anchor": "end" }, money(v, { whole: v1 - v0 > 50 })));
-  });
-  const days = (t1 - t0) / 864e5;
-  const nx = Math.max(2, Math.min(7, Math.floor((W - M.l - M.r) / 90)));
-  for (let i = 0; i <= nx; i++) {
-    const t = t0 + ((t1 - t0) * i) / nx;
-    const d = new Date(t);
-    const lab = days < 2 ? d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : dayLabel(d);
-    g.append(s("text", { x: x(t), y: H - 8, "text-anchor": i === 0 ? "start" : i === nx ? "end" : "middle" }, lab));
-  }
-  g.append(s("line", { class: "baseline", x1: M.l, x2: W - M.r, y1: H - M.b, y2: H - M.b }));
-  svg.append(g);
+  svg.append(axes());
 
   (events || []).forEach((e) => {
     const t = parseTs(e.ts).getTime();
@@ -374,6 +385,7 @@ function miniHistory(points) {
 function listingRow(l, extra, key) {
   const thumb = l.image_url ? h("img", { class: "thumb", src: l.image_url, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }) : h("div", { class: "thumb" });
   const meta = [];
+  if (l.model) meta.push(h("span", { class: "badge" }, l.model));
   if (l.condition) meta.push(h("span", {}, l.condition));
   if (l.seller_score != null) meta.push(h("span", {}, "Seller " + l.seller_score + (l.seller_pct != null ? " (" + l.seller_pct + "%)" : "")));
   (extra || []).forEach((e) => meta.push(e));
@@ -408,6 +420,114 @@ function confirmModal(title, text, okLabel, danger) {
       h("div", { class: "actions" }, h("button", { class: danger ? "danger" : "primary", onclick: () => close(true) }, okLabel), h("button", { onclick: () => close(false) }, "Cancel"))));
     document.body.append(bg);
   });
+}
+
+// ---------- tracked models ----------
+
+/* Color follows the model: its place in the watch's saved list, never its rank or price.
+   8 fixed slots; a 9th model reuses slot 1 with a dashed line, and so on. */
+const MODEL_SLOTS = 8;
+function modelStyle(i) {
+  const n = (i % MODEL_SLOTS) + 1;
+  return { cls: "m" + n + (i >= MODEL_SLOTS ? " dash" : ""), color: "var(--m" + n + ")", dashed: i >= MODEL_SLOTS };
+}
+// daily medians ("2026-05-01") at local noon, so the date on the axis is the day it was measured
+function modelSeries(models) {
+  return (models || []).map((m, i) => Object.assign({ name: m.name, key: m.key,
+    pts: (m.series || []).map(([d, v]) => ({ t: new Date(d + "T12:00:00").getTime(), v, d })) }, modelStyle(i)));
+}
+function modelLegend(models) {
+  return h("div", { class: "legend-inline" }, modelSeries(models).map((m) =>
+    h("span", {}, h("span", { class: "swatch " + m.cls }), m.name)));
+}
+
+function modelChart(models) {
+  const wrap = h("div", { class: "chart" });
+  const series = modelSeries(models).filter((m) => m.pts.length);
+  if (!series.length) {
+    wrap.append(h("div", { class: "empty-chart" }, "No price data in this range yet. Each model's line starts after its first clean scan."));
+    return wrap;
+  }
+  requestAnimationFrame(() => drawModelChart(wrap, series));
+  return wrap;
+}
+
+/* One line per model, daily median. One y-axis. Crosshair tooltip lists every model on that day.
+   Direct labels at the line ends for up to 4 models; the legend names them all. */
+function drawModelChart(wrap, series) {
+  const W = Math.max(320, wrap.clientWidth), H = 300;
+  const labels = series.length <= 4;
+  const M = { l: 62, r: labels ? (W < 520 ? 110 : 150) : 16, t: 12, b: 28 };
+  const all = series.flatMap((m) => m.pts);
+  const t0 = Math.min(...all.map((p) => p.t)), t1 = Math.max(...all.map((p) => p.t));
+  const { x, y, axes } = chartScale(W, H, M, t0, t1, all.map((p) => p.v), true);
+  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img",
+    "aria-label": "Daily median price per model: " + series.map((m) => m.name).join(", ") + ". The table below has the latest numbers." });
+  svg.append(axes());
+  series.forEach((m) => {
+    if (m.pts.length > 1) svg.append(s("path", {
+      d: m.pts.map((p, i) => (i ? "L" : "M") + x(p.t).toFixed(1) + " " + y(p.v).toFixed(1)).join(" "),
+      fill: "none", stroke: m.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round",
+      "stroke-dasharray": m.dashed ? "6 4" : null }));
+    else svg.append(s("circle", { cx: x(m.pts[0].t), cy: y(m.pts[0].v), r: 4, fill: m.color, stroke: "var(--surface-1)", "stroke-width": 2 }));
+  });
+  if (labels) {
+    const ends = series.map((m) => ({ y: y(m.pts[m.pts.length - 1].v), text: m.name })).sort((a, b) => a.y - b.y);
+    for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 15) ends[i].y = ends[i - 1].y + 15;
+    const over = ends.length ? ends[ends.length - 1].y - (H - M.b) : 0;
+    if (over > 0) ends.forEach((e) => (e.y -= over));
+    const room = M.r - 12;
+    ends.forEach((e) => svg.append(s("text", { class: "end-label", x: W - M.r + 8, y: e.y + 4 },
+      e.text.length * 7 > room ? e.text.slice(0, Math.max(4, Math.floor(room / 7) - 1)) + "\u2026" : e.text)));
+  }
+  const cross = s("line", { class: "cross", y1: M.t, y2: H - M.b, visibility: "hidden" });
+  const dots = series.map((m) => s("circle", { r: 5, fill: m.color, stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden" }));
+  svg.append(cross, ...dots);
+  const days = Array.from(new Set(all.map((p) => p.t))).sort((a, b) => a - b);
+  const hit = s("rect", { x: M.l, y: M.t, width: W - M.l - M.r, height: H - M.t - M.b, fill: "transparent" });
+  hit.addEventListener("mousemove", (evt) => {
+    const rect = svg.getBoundingClientRect();
+    const t = t0 + ((((evt.clientX - rect.left) / rect.width) * W - M.l) / (W - M.l - M.r)) * (t1 - t0);
+    const day = days.reduce((b, d) => (Math.abs(d - t) < Math.abs(b - t) ? d : b), days[0]);
+    cross.setAttribute("x1", x(day)); cross.setAttribute("x2", x(day)); cross.setAttribute("visibility", "visible");
+    const rows = [];
+    series.forEach((m, i) => {
+      const p = m.pts.find((q) => q.t === day);
+      dots[i].setAttribute("visibility", p ? "visible" : "hidden");
+      if (!p) return;
+      dots[i].setAttribute("cx", x(p.t)); dots[i].setAttribute("cy", y(p.v));
+      rows.push([m.name, money(p.v), m.cls]);
+    });
+    showTip(evt, dayLabel(new Date(day)) + ", daily median", rows);
+  });
+  hit.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); dots.forEach((e) => e.setAttribute("visibility", "hidden")); hideTip(); });
+  svg.append(hit);
+  wrap.replaceChildren(svg);
+}
+
+function modelTable(d) {
+  const st = modelSeries(d.models);
+  return h("div", { class: "table-wrap" }, h("table", { class: "model-table" },
+    h("thead", {}, h("tr", {}, ["Model", "Median", "Lowest", "Listings", "Deals now"].map((c, i) => h("th", { class: i ? "r" : "" }, c)))),
+    h("tbody", {}, d.models.map((m, i) => h("tr", {},
+      h("td", { class: "name" }, h("span", { class: "swatch " + st[i].cls }), m.name,
+        m.values.length > 1 || m.values[0] !== m.name ? h("div", { class: "small muted plain" }, m.values.join(" + ")) : null,
+        m.error ? h("div", {}, h("span", { class: "badge bad", title: m.error }, "Last scan failed")) : null,
+        !m.error && m.learning ? h("div", {}, h("span", { class: "badge warn" }, "Learning")) : null),
+      h("td", { class: "r num" }, m.median != null ? money(m.median) : "n/a"),
+      h("td", { class: "r num" }, m.lowest != null ? money(m.lowest) : "n/a"),
+      h("td", { class: "r num" }, String(m.listings ?? 0)),
+      h("td", { class: "r num" }, m.deals ? h("span", { class: "badge good" }, String(m.deals)) : "0"))))));
+}
+
+function modelNotices(d) {
+  const out = [];
+  (d.new_models || []).forEach((v) => out.push(h("div", { class: "box good small" },
+    h("b", {}, "New model found: "), v.value + " (" + v.count + " listings). Not tracked until you tick it. ",
+    h("a", { href: "#/edit/" + d.key }, "Edit the watch"))));
+  if (d.discovery_error) out.push(h("div", { class: "box warn small" },
+    "The daily model check failed: " + d.discovery_error + ". Scans keep using your ticked models."));
+  return out;
 }
 
 function statusText(item) {
@@ -445,17 +565,46 @@ async function pageHome(app) {
     h("div", { class: "grid" }, items.map(itemCard), h("a", { class: "card add-card", href: "#/add" }, "+ Add an item to watch")));
 }
 
-function itemCard(it) {
-  const last = it.last;
-  const soldOk = last && (last.sold_n || 0) >= it.sold_min_sample;
-  const headline = soldOk ? last.sold_median : last && last.median;
-  const delta = it.change_7d;
+function modelCard(it) {
+  const st = modelSeries(it.models);
+  const lastTs = it.models.map((m) => m.last_ts).filter(Boolean).sort().pop();
+  const deals = it.models.reduce((a, m) => a + (m.deals || 0), 0);
+  const failed = it.models.filter((m) => m.error).length;
+  return h("div", { class: "card item-card" + (it.enabled ? "" : " paused") },
+    h("div", {}, h("a", { class: "title", href: "#/item/" + it.key }, it.name), h("div", { class: "q" }, "\u201c" + it.query + "\u201d")),
+    h("table", { class: "model-table small" }, h("tbody", {}, it.models.map((m, i) => h("tr", {},
+      h("td", { class: "name" }, h("span", { class: "swatch " + st[i].cls }), m.name),
+      h("td", { class: "r num" }, m.median != null ? money(m.median) : "n/a"),
+      h("td", { class: "r num muted" }, (m.listings || 0) + " listed"))))),
+    h("div", { class: "kv" },
+      !it.enabled ? h("span", { class: "badge" }, "Paused") : h("span", { class: "badge" }, "Tracking " + it.models.length + " models"),
+      deals ? h("span", { class: "badge good" }, deals + " below market") : null,
+      failed ? h("span", { class: "badge bad" }, failed + " failed last scan") : null),
+    h("div", { class: "small muted" }, lastTs ? "Scanned " + ago(lastTs) : (it.enabled ? "First scan soon" : ""),
+      it.enabled && it.next_scan_at ? ", next " + until(it.next_scan_at) : "",
+      it.every ? " (every " + it.every + " min)" : ""),
+    cardActions(it));
+}
+
+function cardActions(it) {
   const act = (label, aria, call, done) => {
     const b = h("button", { "aria-label": aria, onclick: async () => {
       try { await busy(b, "...", call); toast(done); await refreshState(); route(); } catch (e) { toast(e.message, true); }
     } }, label);
     return b;
   };
+  return h("div", { class: "actions card-actions" },
+    it.enabled ? act("Scan", "Scan " + it.name + " now", () => api("POST", `/api/items/${it.key}/scan`), "Scanning " + it.name + ".") : null,
+    act(it.enabled ? "Pause" : "Resume", (it.enabled ? "Pause " : "Resume ") + it.name, () => api("POST", `/api/items/${it.key}/enabled`, { enabled: !it.enabled }), it.enabled ? "Paused. History is kept." : "Resumed. Scanning now."),
+    h("a", { class: "btn", href: "#/edit/" + it.key, "aria-label": "Edit " + it.name }, "Edit"));
+}
+
+function itemCard(it) {
+  if (it.models) return modelCard(it);
+  const last = it.last;
+  const soldOk = last && (last.sold_n || 0) >= it.sold_min_sample;
+  const headline = soldOk ? last.sold_median : last && last.median;
+  const delta = it.change_7d;
   const card = h("div", { class: "card item-card" + (it.enabled ? "" : " paused") },
     h("div", {}, h("a", { class: "title", href: "#/item/" + it.key }, it.name), h("div", { class: "q" }, "\u201c" + it.query + "\u201d")),
     h("div", {},
@@ -477,10 +626,7 @@ function itemCard(it) {
     h("div", { class: "small muted" }, last ? "Scanned " + ago(last.ts) : (it.enabled ? "First scan soon" : ""),
       it.enabled && it.next_scan_at ? ", next " + until(it.next_scan_at) : "",
       it.every ? " (every " + it.every + " min)" : ""),
-    h("div", { class: "actions card-actions" },
-      it.enabled ? act("Scan", "Scan " + it.name + " now", () => api("POST", `/api/items/${it.key}/scan`), "Scanning " + it.name + ".") : null,
-      act(it.enabled ? "Pause" : "Resume", (it.enabled ? "Pause " : "Resume ") + it.name, () => api("POST", `/api/items/${it.key}/enabled`, { enabled: !it.enabled }), it.enabled ? "Paused. History is kept." : "Resumed. Scanning now."),
-      h("a", { class: "btn", href: "#/edit/" + it.key, "aria-label": "Edit " + it.name }, "Edit")));
+    cardActions(it));
   return card;
 }
 
@@ -491,9 +637,11 @@ async function pageItem(app, key) {
   setNav("home");
   const d = await api("GET", `/api/items/${key}?days=${itemRange || ""}`);
   CURRENCY = d.currency || CURRENCY;
+  const tracked = !!d.models;
   const ok = d.runs.filter((r) => !r.error);
-  const last = ok[ok.length - 1];
-  const lastAny = d.runs[d.runs.length - 1];
+  // a watch with tracked models mixes every model's scans in d.runs: only the per-model table speaks for one
+  const last = tracked ? (ok.length ? { ts: ok[ok.length - 1].ts, learning: d.models.some((m) => m.learning) } : undefined) : ok[ok.length - 1];
+  const lastAny = tracked ? null : d.runs[d.runs.length - 1];
   const soldOk = last && (last.sold_n || 0) >= d.sold_min_sample;
 
   const actions = h("div", { class: "actions" });
@@ -519,7 +667,7 @@ async function pageItem(app, key) {
     await refreshState(); location.hash = "#/";
   } }, "Remove"));
 
-  const tiles = h("div", { class: "tiles" },
+  const tiles = tracked ? null : h("div", { class: "tiles" },
     tile("Asking median", last ? money(last.median) : "n/a", last ? last.sample_size + " clean listings" : ""),
     tile("Likely-sold median", last && last.sold_median != null ? money(last.sold_median) : "n/a",
       last ? (last.sold_n || 0) + " sales in " + d.sold_window_days + " days" + (soldOk ? "" : " (" + d.sold_min_sample + " needed)") : ""),
@@ -530,12 +678,15 @@ async function pageItem(app, key) {
 
   const warnings = [];
   if (lastAny && lastAny.error) warnings.push(h("div", { class: "box bad small" }, "Last scan failed " + ago(lastAny.ts) + ": " + lastAny.error));
+  if (tracked) warnings.push(...modelNotices(d));
   if (last && last.warnings) last.warnings.filter((w) => !w.startsWith("learning")).forEach((w) => warnings.push(h("div", { class: "box warn small" }, w)));
   if (!d.watched) warnings.push(h("div", { class: "box warn small" }, "You no longer watch this item. Its history stays here. Restore it from Archived."));
 
   const seg = h("div", { class: "seg" }, [[7, "7d"], [30, "30d"], [90, "90d"], [0, "All"]].map(([v, lab]) =>
     h("button", { class: itemRange === v ? "on" : "", onclick: () => { itemRange = v; route(); } }, lab)));
-  const chartCard = h("div", { class: "card" },
+  const chartCard = tracked ? h("div", { class: "card" },
+    h("div", { class: "chart-head" }, modelLegend(d.models), seg),
+    modelChart(d.models)) : h("div", { class: "card" },
     h("div", { class: "chart-head" },
       h("div", { class: "legend-inline" },
         h("span", {}, h("span", { class: "swatch s1" }), "Asking median"),
@@ -569,7 +720,13 @@ async function pageItem(app, key) {
       h("div", { class: "muted small" }, "Search \u201c" + (d.settings.query || "") + "\u201d" + (last ? ". Last scan " + ago(last.ts) : "") +
         (d.enabled ? ". Scans every " + (d.every || d.default_every) + " min" + (d.every ? " (own schedule)" : "") + (d.next_scan_at ? ", next " + until(d.next_scan_at) : "") : ""))), actions),
     warnings.length ? h("div", { class: "stack mb16" }, warnings) : null,
-    tiles, chartCard, tabBar, body);
+    tiles, chartCard, tracked ? h("div", { class: "card" },
+      h("h2", {}, "Models by " + (d.model_aspect || "item detail")),
+      h("p", { class: "muted small" }, "Each model is judged only against its own listings: own median, own deals, own sold tracking."),
+      modelTable(d),
+      d.models_left_out != null ? h("p", { class: "small muted mt8" }, d.models_left_out.toLocaleString() +
+        " listings in this search have no " + (d.model_aspect || "value") + " on eBay (or say \u201cDoes not apply\u201d), so they are not tracked.") : null) : null,
+    tabBar, body);
 }
 
 function tile(label, value, sub) {
@@ -610,8 +767,9 @@ function tabContent(tab, d, key, last) {
     const rows = d.runs.slice().reverse();
     return [h("div", { class: "table-wrap" }, h("table", {},
       h("thead", {}, h("tr", {}, ["When", "Matched", "Fetched", "Clean", "Filtered", "Asking median", "Middle half", "Low", "Sold median", "Sales", "Gone", "Below mkt", "Alerts", "API"].map((c, i) => h("th", { class: i ? "r" : "" }, c)))),
-      h("tbody", {}, rows.map((r) => r.error ? h("tr", {}, h("td", { class: "nowrap" }, when(r.ts)), h("td", { colspan: 13 }, h("span", { class: "badge bad" }, "failed"), " " + r.error)) :
-        h("tr", {}, h("td", { class: "nowrap" }, when(r.ts), r.complete ? null : h("span", { class: "badge warn", title: "Only part of the matching listings were fetched" }, " partial")),
+      h("tbody", {}, rows.map((r) => r.error ? h("tr", {}, h("td", { class: "nowrap" }, when(r.ts), r.model ? h("div", { class: "small muted" }, r.model) : null), h("td", { colspan: 13 }, h("span", { class: "badge bad" }, "failed"), " " + r.error)) :
+        h("tr", {}, h("td", { class: "nowrap" }, when(r.ts), r.complete ? null : h("span", { class: "badge warn", title: "Only part of the matching listings were fetched" }, " partial"),
+          r.model ? h("div", { class: "small muted" }, r.model) : null),
           ...[r.total_available, r.fetched, r.kept ?? r.sample_size, r.excluded].map((v) => h("td", { class: "r num" }, v ?? "")),
           h("td", { class: "r num" }, money(r.median)), h("td", { class: "r num nowrap" }, r.p25 != null ? money(r.p25, { whole: true }) + "\u2013" + money(r.p75, { whole: true }) : ""),
           h("td", { class: "r num" }, money(r.min)), h("td", { class: "r num" }, r.sold_median != null ? money(r.sold_median) : ""),
@@ -689,7 +847,7 @@ async function pageForm(app, key) {
     const b = [];
     if (boxFixed.checked) b.push("FIXED_PRICE");
     if (boxAuction.checked) b.push("AUCTION");
-    return {
+    return Object.assign({
       name: f.name.value, query: f.query.value,
       require_words: list(f.require_words), exclude_words: list(f.exclude_words),
       condition_ids: Array.from(app.querySelectorAll("[data-cond]")).filter((c) => c.checked).map((c) => Number(c.value)),
@@ -707,13 +865,18 @@ async function pageForm(app, key) {
       notify_suspicious: f.notify_suspicious.checked,
       check_stock: f.check_stock.checked,
       check_variations: f.check_variations.checked,
-    };
+    }, mp.values());
   }
+  const mp = modelPanel(form, () => values());
 
   const preview = h("div", { class: "card preview" }, h("h2", {}, "Test search"),
     h("p", { class: "muted small" }, "Runs your search on eBay without saving, so you can check what it catches before you commit. Costs 1 to 4 API calls."));
   const testBtn = h("button", { type: "button", onclick: () => busy(testBtn, "Searching...", async () => {
-    try { renderPreview(preview, await api("POST", "/api/test-search", { values: values() })); }
+    try {
+      const r = await api("POST", "/api/test-search", { values: values() });
+      renderPreview(preview, r);
+      if (r.checklist) mp.apply(r.checklist);
+    }
     catch (e) { toast(e.message, true); }
   }) }, "Test search");
   const saveBtn = h("button", { class: "primary", type: "submit" }, key ? "Save changes" : "Save and scan");
@@ -737,6 +900,7 @@ async function pageForm(app, key) {
     h("div", { class: "field" }, h("label", {}, "Listing type"), h("div", { class: "checks" }, h("label", {}, boxFixed, "Buy It Now"), h("label", {}, boxAuction, "Auction")),
       h("div", { class: "hint" }, "Auction prices are current bids, not final prices. Leave auctions off unless you want them.")),
     h("div", { class: "row" }, field("Lowest price", f.min_price, "Skips accessories and junk priced far below the real thing."), field("Highest price", f.max_price, "Skips bundles and price typos.")),
+    mp.el,
     h("div", { class: "row" }, field("Scan every (minutes)", f.scan_every_minutes,
       "Blank follows the app's schedule (" + defaultEvery + " min). Shorter catches deals sooner but costs more API calls: Test search shows the daily cost.")),
     h("h2", { class: "mt8" }, "Alerts"),
@@ -766,6 +930,162 @@ async function pageForm(app, key) {
   f.name.setAttribute("data-autofocus", "1");
 }
 
+/* The "Track models" panel on the add/edit form. Off by default. When on: one breakdown search
+   lists eBay's values for an item detail, you tick models, and values that share a model name
+   merge into one model. The cost estimate updates as you tick, with no eBay call. */
+function modelPanel(form, formValues) {
+  const st = {
+    aspect: form.model_aspect || null, category: form.model_category_id || null,
+    byAspect: {}, aspects: [], total: null, found: false,
+    rows: {}, // value -> { count, ticked, name }
+    order: (form.models || []).map((m) => m.name), // saved order keeps each model's color
+  };
+  (form.models || []).forEach((m) => m.values.forEach((v) => (st.rows[v] = { count: null, ticked: true, name: m.name })));
+  const on = h("input", { type: "checkbox", id: "f-track_models", checked: !!form.track_models });
+  const body = h("div", { class: "track-body" });
+  const estimate = h("div", { class: "small mt8" });
+  const findBtn = h("button", { type: "button" }, st.order.length ? "Refresh models from eBay" : "Find models on eBay");
+
+  function models() {
+    const groups = new Map();
+    const vals = (st.byAspect[st.aspect] || []).map((v) => v.value);
+    Object.keys(st.rows).forEach((v) => { if (vals.indexOf(v) < 0) vals.push(v); });
+    vals.forEach((v) => {
+      const r = st.rows[v];
+      if (!r || !r.ticked) return;
+      const name = (r.name || v).trim() || v;
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(v);
+    });
+    const names = Array.from(groups.keys());
+    names.sort((a, b) => { const ia = st.order.indexOf(a), ib = st.order.indexOf(b); return (ia < 0 ? 1e9 : ia) - (ib < 0 ? 1e9 : ib); });
+    return names.map((n) => ({ name: n, values: groups.get(n) }));
+  }
+  function values() {
+    if (!on.checked) return { track_models: false };
+    return { track_models: true, model_aspect: st.aspect, model_category_id: st.category, models: models() };
+  }
+  function counts() {
+    const c = {};
+    Object.entries(st.rows).forEach(([v, r]) => { if (r.count != null) c[v] = r.count; });
+    return c;
+  }
+  let timer = null;
+  function refreshEstimate() {
+    clearTimeout(timer);
+    const ms = models();
+    if (!on.checked || !ms.length || !st.found) { estimate.replaceChildren(ms.length && !st.found ? h("span", { class: "muted" }, "Find models on eBay to see the daily cost.") : ""); return; }
+    timer = setTimeout(async () => {
+      try {
+        const r = await api("POST", "/api/models/estimate", { values: Object.assign(formValues(), values()), counts: counts() });
+        estimate.replaceChildren(...budgetLines(r));
+      } catch (e) { estimate.replaceChildren(h("span", { class: "muted" }, e.message)); }
+    }, 250);
+  }
+
+  function apply(cl) {
+    if (!cl || !cl.aspect) {
+      st.found = false;
+      render(body, h("div", { class: "box warn small" }, "eBay returned no item detail that splits these listings into models. Try a broader search, or leave this off."));
+      return;
+    }
+    st.found = true;
+    st.byAspect = cl.by_aspect || { [cl.aspect]: cl.values };
+    st.aspects = cl.aspects || [];
+    st.total = cl.total;
+    st.category = cl.category_id || st.category;
+    if (!st.aspect || !st.byAspect[st.aspect]) st.aspect = cl.aspect;
+    Object.entries(st.byAspect).forEach(([, vs]) => vs.forEach((v) => {
+      if (st.rows[v.value]) st.rows[v.value].count = v.count;
+    }));
+    draw();
+  }
+
+  function draw() {
+    if (!on.checked) { render(body); return; }
+    const kids = [];
+    kids.push(h("div", { class: "actions" }, findBtn,
+      h("span", { class: "small muted" }, "1 or 2 API calls. eBay counts listings per value of an item detail, like GPU chipset or printer model.")));
+    if (st.found) {
+      const list = st.byAspect[st.aspect] || [];
+      const sel = h("select", { id: "f-model_aspect", onchange: () => {
+        st.aspect = sel.value;
+        Object.values(st.rows).forEach((r) => (r.ticked = false));
+        draw(); refreshEstimate();
+      } }, st.aspects.map((a) => h("option", { value: a.name, selected: a.name === st.aspect }, a.name + " (" + a.covered.toLocaleString() + " listings, " + a.values + " values)")));
+      const covered = list.reduce((a, v) => a + v.count, 0);
+      kids.push(h("div", { class: "field mt8" }, h("label", { for: "f-model_aspect" }, "Split by"), sel,
+        h("div", { class: "hint" }, "Picked: the item detail that covers the most listings. " +
+          (st.total != null ? Math.max(0, st.total - covered).toLocaleString() + " of " + st.total.toLocaleString() + " listings have no value for it (or say \u201cDoes not apply\u201d) and are not tracked." : ""))));
+      list.forEach((v) => { if (!st.rows[v.value]) st.rows[v.value] = { count: v.count, ticked: false, name: v.value }; });
+    }
+    const vals = (st.byAspect[st.aspect] || []).map((v) => v.value);
+    Object.keys(st.rows).forEach((v) => { if (vals.indexOf(v) < 0 && st.rows[v].ticked) vals.push(v); });
+    if (vals.length) {
+      const trs = vals.map((v) => {
+        const r = st.rows[v];
+        const tick = h("input", { type: "checkbox", checked: r.ticked, "aria-label": "Track " + v });
+        const name = h("input", { type: "text", value: r.name || v, "aria-label": "Model name for " + v });
+        const tr = h("tr", { class: r.ticked ? "" : "off" },
+          h("td", {}, tick), h("td", {}, v), h("td", { class: "r num" }, r.count != null ? r.count.toLocaleString() : st.found ? "not seen now" : "\u2013"), h("td", {}, name));
+        tick.addEventListener("change", () => { r.ticked = tick.checked; tr.className = r.ticked ? "" : "off"; summary(); refreshEstimate(); });
+        name.addEventListener("input", () => { r.name = name.value; summary(); refreshEstimate(); });
+        return tr;
+      });
+      const mergeBtn = h("button", { type: "button", onclick: () => {
+        const ticked = vals.filter((v) => st.rows[v].ticked);
+        if (ticked.length < 2) { toast("Tick two or more values to merge them.", true); return; }
+        const first = (st.rows[ticked[0]].name || ticked[0]).trim();
+        ticked.forEach((v) => (st.rows[v].name = first));
+        draw(); refreshEstimate();
+      } }, "Merge ticked into one model");
+      kids.push(h("div", { class: "table-wrap" }, h("table", { class: "model-list" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Track"), h("th", {}, "eBay value"), h("th", { class: "r" }, "Listings"), h("th", {}, "Model name"))),
+        h("tbody", {}, trs))),
+        h("div", { class: "actions mt8" }, mergeBtn,
+          h("span", { class: "small muted" }, "Ticked values with the same model name become one model. Type to rename.")));
+    }
+    kids.push(summaryEl, estimate);
+    render(body, kids);
+    summary();
+  }
+  const summaryEl = h("div", { class: "small mt8" });
+  function summary() {
+    const ms = models();
+    summaryEl.replaceChildren(ms.length ? ms.length + (ms.length === 1 ? " model: " : " models: ") +
+      ms.map((m) => m.name + (m.values.length > 1 ? " (" + m.values.length + " values)" : "")).join(", ") +
+      ". Each gets its own median, deals and line on the chart." : on.checked ? "No model ticked yet. Until you tick one, this watch scans as one item." : "");
+  }
+
+  findBtn.addEventListener("click", () => busy(findBtn, "Asking eBay...", async () => {
+    try {
+      const v = Object.assign(formValues(), values());
+      v.name = v.name || v.query || "watch";
+      if (!st.found) { delete v.model_aspect; delete v.model_category_id; delete v.models; v.track_models = false; }
+      apply(await api("POST", "/api/models/discover", { values: v, aspect: st.aspect }));
+      refreshEstimate();
+    } catch (e) { toast(e.message, true); }
+  }));
+  on.addEventListener("change", () => { draw(); refreshEstimate(); });
+  draw();
+
+  const el = h("div", { class: "track-box" },
+    h("div", { class: "track-head" }, h("label", { class: "inline", for: "f-track_models" }, on, "Track models"), h("span", { class: "tag" }, "Optional")),
+    h("div", { class: "hint" }, "Split this search into models by an eBay item detail, like GPU chipset or printer model. Each ticked model gets its own median, deal alerts and line on one chart. Works in any category."),
+    body);
+  return { el, values, apply: (cl) => { if (on.checked) { apply(cl); refreshEstimate(); } } };
+}
+
+function budgetLines(r) {
+  if (!r || r.calls_per_day == null) return [];
+  const out = [h("span", {}, "About " + r.calls_per_day.toLocaleString() + " API calls a day for this watch with these models" +
+    (r.calls_all_watches != null ? ". All watches: " + r.calls_all_watches.toLocaleString() + " of " + (r.call_limit || 5000).toLocaleString() + "." : "."))];
+  if (r.budget_warning) out.push(h("div", { class: "box warn small mt8" }, "This brings all watches to " + r.calls_all_watches.toLocaleString() +
+    " calls a day, past the " + (r.budget_limit || 4000).toLocaleString() + " safety line (eBay allows " + (r.call_limit || 5000).toLocaleString() +
+    "). Tick fewer models, scan less often, or narrow the search before saving."));
+  return out;
+}
+
 function renderPreview(box, r) {
   CURRENCY = r.currency || CURRENCY;
   const kids = [h("h2", {}, "Test search results")];
@@ -783,6 +1103,14 @@ function renderPreview(box, r) {
     " an option that matches your filters, priced at that option. Their titles show the option in [brackets]."));
   if (r.unbuyable) kids.push(h("p", { class: "small" }, r.unbuyable + (r.unbuyable === 1 ? " cheap listing is" : " cheap listings are") + " sold out or ended on eBay, so " + (r.unbuyable === 1 ? "it was" : "they were") + " filtered out."));
   (r.check_warnings || []).forEach((w) => kids.push(h("div", { class: "box warn small" }, w)));
+  if (r.checklist_error) kids.push(h("div", { class: "box warn small" }, r.checklist_error));
+  if (r.checklist && r.checklist.aspect) kids.push(h("p", { class: "small" }, "eBay splits these listings by " + r.checklist.aspect + ": " +
+    r.checklist.values.slice(0, 6).map((v) => v.value + " (" + v.count + ")").join(", ") + (r.checklist.values.length > 6 ? ", and " + (r.checklist.values.length - 6) + " more" : "") +
+    ". " + r.checklist.left_out.toLocaleString() + " listings have no value and are not tracked. The Track models list on the left has the full checklist."));
+  if (r.models && r.models.length) kids.push(h("h3", { class: "mt14" }, "Tracked models"),
+    h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Model"), h("th", { class: "r" }, "Listings"), h("th", { class: "r" }, "Calls a day"))),
+      h("tbody", {}, r.models.map((m) => h("tr", {}, h("td", {}, m.name), h("td", { class: "r num" }, m.listings.toLocaleString()), h("td", { class: "r num" }, m.calls_per_day.toLocaleString())))))),
+    h("div", { class: "small" }, ...budgetLines(r)));
   if (r.reasons.length) kids.push(h("h3", {}, "Filtered out"), h("ul", { class: "reason-list" }, r.reasons.map(([k, n]) => h("li", {}, k + " \u00d7" + n))));
   if (r.cheapest.length) kids.push(h("h3", { class: "mt14" }, "Cheapest clean listings"), ...r.cheapest.map((l) => listingRow(l)));
   if (r.excluded_examples.length) kids.push(h("details", { class: "mt12" }, h("summary", {}, "Examples of filtered-out listings"),

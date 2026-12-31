@@ -22,3 +22,17 @@ test('chart ticks are round and stay in range, also for a flat line', () => {
     assert.ok(t.length >= 2 && t.length <= 7, String(t));
   }
 });
+
+test('model colors follow the saved order, and a 9th model reuses a color with a dashed line', () => {
+  const w2 = vm.runInNewContext(src + '\n;({ modelStyle, modelSeries })', { document: { addEventListener: noop }, addEventListener: noop, Intl, Date, Math, console });
+  const styles = Array.from({ length: 10 }, (_, i) => w2.modelStyle(i));
+  assert.deepEqual(styles.slice(0, 8).map((x) => x.color), [1, 2, 3, 4, 5, 6, 7, 8].map((n) => 'var(--m' + n + ')'));
+  assert.ok(styles.slice(0, 8).every((x) => !x.dashed));
+  assert.equal(styles[8].color, 'var(--m1)');
+  assert.ok(styles[8].dashed && styles[8].cls.includes('dash'));
+  const series = w2.modelSeries([{ name: 'RTX 4080 Super', series: [['2026-05-01', 1050], ['2026-05-02', 1040]] }, { name: 'RTX 4070', series: [] }]);
+  assert.deepEqual(series.map((x) => x.name), ['RTX 4080 Super', 'RTX 4070']);
+  assert.equal(series[1].color, 'var(--m2)');  // a model with no data keeps its own color
+  assert.equal(new Date(series[0].pts[0].t).getDate(), 1);  // the day it was measured, in any time zone
+  assert.equal(series[0].pts[1].v, 1040);
+});

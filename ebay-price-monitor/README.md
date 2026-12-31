@@ -582,6 +582,26 @@ Anything failing the seller or "too cheap" rules becomes **check carefully**. It
 **The cheap end gets checked with eBay.** Search results are summaries. They show sold-out listings, ended listings, and single options of multi-option listings (usually the cheapest option) without saying so. All of these land at the cheap end, right where deals and the price stats look. So before any stats, pricewatch looks up the 20 cheapest clean listings and everything 10% or more below the median (up to 80 per scan, 20 per API call, each result reused for 2 hours). The 20-per-call lookup needs an eBay permission (buy.item.bulk) that new keys do not have. When eBay refuses it, pricewatch switches by itself to the lookup every key has: 1 listing per call, up to 25 per scan, each result reused for 6 hours. Sold-out and ended listings go to Filtered out with "out of stock" or "listing ended". They never count toward the stats, never alert, and never count as sales.
 
 **Listings with options.** A listing that sells several options (64GB, 512GB, 1TB, or colors) shows its cheapest option's price in search. pricewatch looks up the options (1 API call per listing, reused for 6 hours or until its price changes) and prices the listing at the cheapest in-stock option that passes your required and excluded words. This covers listings eBay marks as multi-option and listings the check above finds to be one option of a group. Its title gets the option in brackets, like `[Storage: 512GB]`. Words that pick an option (sizes, numbers, colors) must match what sets that option apart, because titles and the details every option shares often list every size. "32gb" matches "32 GB" and "32GB (2 x 16GB)", not "8GB" or "132GB". When search returns the same option twice, it counts once. If no option fits, or eBay gives no way to tell the options apart, the listing goes to Filtered out with the reason. Turn either check off per item under Edit: "Skip sold-out listings" and "Price multi-option listings by the option you want".
+## Track models
+
+One watch can follow several models at once. Example: one "GPUs" watch with a $1,200 cap tracks the RTX 4080 Super, RTX 4070 and RX 7900 XTX, each on its own.
+
+1. In Add an item (or Edit), tick **Track models**. It is off by default.
+2. Press **Find models on eBay**. eBay breaks your search down by an item detail sellers fill in, like "Chipset/GPU Model" or "Model", with a listing count per value. pricewatch picks the detail that covers the most listings. Switch to another one in the "Split by" list.
+3. Tick the values you want. Values with the same model name merge into one model ("P1S" and "Bambu Lab P1S" become "P1S"). Type to rename. The panel shows the daily API cost as you tick and warns when all your watches together would pass 4,000 calls a day.
+
+How it works:
+
+- Each scan runs one search per ticked model, narrowed by eBay's `aspect_filter`, with the watch's price cap, condition and exclude words. Merged values go into one search.
+- Each model is judged only against its own listings: own median, own deals, own learning period, own sold tracking. Stock checks, multi-option pricing and filters all run per model.
+- Alerts name the model: `DEAL: GPUs / RTX 4080 Super at $899.00`.
+- The watch page shows one chart with a line per model (daily median) and a table with each model's median, lowest price, listings and deals now.
+- Listings with no value for the detail (or "Does not apply") are not tracked. The page says how many.
+- A listing that comes back under two models is filtered out with "matches more than one model".
+- pricewatch asks eBay for the breakdown again once a day. A new value with 5 or more listings shows as "New model found" on the watch page. It is never added until you tick it. If that daily check fails, scans keep using your ticked models.
+- Cost: about 1 search per model per scan, plus the cheap-end checks, plus 1 call a day for the breakdown. 5 models every 30 minutes cost about 600 to 1,400 calls a day, depending on how many listings each model has and whether your key can check stock in batches.
+- Works in any category, since nothing in it knows about GPUs. A watch with Track models off scans exactly as before.
+
 ## Tuning
 
 - **No alerts ever:** check for "learning" or "only N were fetched" warnings in `run` output. Narrow the query, add `min_price`/`max_price`, or raise `max_pages`.

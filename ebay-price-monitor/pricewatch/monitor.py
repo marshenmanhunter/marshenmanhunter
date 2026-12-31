@@ -152,10 +152,14 @@ def _drop_unbuyable(rep: "ItemReport", source, store: Store, item: ItemConfig, n
 
 
 def run_item(
-    item: ItemConfig, source: Source, store: Store, now: datetime, currency: str, marketplace: str = ""
+    item: ItemConfig, source: Source, store: Store, now: datetime, currency: str, marketplace: str = "",
+    force_reasons: dict[str, str] | None = None,
 ) -> ItemReport:
+    """`force_reasons` filters listings out before the usual checks: {item_id: reason}. Model
+    tracking uses it for listings that more than one model returned."""
     started = time.monotonic()
     calls_before = getattr(source, "calls", None)
+    force_reasons = force_reasons or {}
     rep = ItemReport(item=item, ts=now)
     result = source.search(item)
     rep.total_available = result.total
@@ -173,10 +177,12 @@ def run_item(
 
     flt = ListingFilter(item.require_words, item.all_excludes(), currency, item.min_price, item.max_price)
     if item.check_variations and hasattr(source, "variations"):
+        forced = {iid: seen.pop(iid) for iid in list(seen) if iid in force_reasons}  # no lookups for these
         rep.option_lookups = variations.resolve(seen, raws, flt, source, store, now, item.include_shipping)
+        seen.update(forced)
         rep.priced_by_option = sum(1 for l in seen.values() if l.variant_id)
     for listing in seen.values():
-        reason = flt.reject_reason(listing)
+        reason = force_reasons.get(listing.item_id) or flt.reject_reason(listing)
         if reason:
             rep.excluded.append((listing, reason))
         else:
@@ -241,8 +247,8 @@ def run_item(
                 if store.should_alert(item.key, cand.listing.item_id, cand.kind, cand.listing.total, now):
                     rep.new_alerts.append(cand)
 
-    if calls_before is not None:
-        rep.api_calls = getattr(source, "calls", 0) - calls_before
+    if calls_before is not None:  # plus the search itself when it ran before this (model tracking)
+        rep.api_calls = getattr(source, "calls", 0) - calls_before + getattr(source, "prefetch_calls", 0)
     rep.duration_s = round(time.monotonic() - started, 2)
     s = rep.sold
     reasons: dict[str, int] = {}

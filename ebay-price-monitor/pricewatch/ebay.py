@@ -130,10 +130,23 @@ class EbayClient:
             params["filter"] = flt
         if item.category_id:
             params["category_ids"] = str(item.category_id)
+        if item.aspect_filter:  # one model of a watch; eBay needs category_ids to match its categoryId
+            params["aspect_filter"] = item.aspect_filter
         if sort:
             params["sort"] = sort
 
         return self._get(self.search_url, params, f"search for '{item.query}'")
+
+    def discover(self, item: ItemConfig, category_id: str | None = None) -> dict[str, Any]:
+        """eBay's breakdown of a search by item detail: refinement.dominantCategoryId and
+        refinement.aspectDistributions (each value with its listing count). 1 API call."""
+        params: dict[str, Any] = {"q": item.query, "limit": 1, "fieldgroups": "MATCHING_ITEMS,ASPECT_REFINEMENTS"}
+        flt = self.filter_string(item)
+        if flt:
+            params["filter"] = flt
+        if category_id:
+            params["category_ids"] = str(category_id)
+        return self._get(self.search_url, params, f"model breakdown for '{item.query}'")
 
     def _get(self, url: str, params: dict[str, Any], what: str) -> dict[str, Any]:
         for attempt in range(4):
