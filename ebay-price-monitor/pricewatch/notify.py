@@ -42,52 +42,37 @@ def should_push(item: ItemConfig, c: Candidate) -> bool:
     return c.kind == "deal" or item.notify_suspicious
 
 
+def _post(url: str, payload: dict) -> str | None:
+    """Send one request. Returns what went wrong, or None."""
+    try:
+        requests.post(url, json=payload, timeout=15).raise_for_status()
+    except requests.RequestException as exc:
+        return str(exc)
+    return None
+
+
 def send(cfg: AppConfig, item: ItemConfig, candidates: list[Candidate]) -> tuple[list[str], list[Candidate]]:
     """Push alerts. Returns (error strings, candidates that reached no channel at all) instead of
     raising, so one bad channel never stops a scan. A candidate that got through on one channel
     counts as delivered: sending it again would repeat it there on every scan."""
     errors: list[str] = []
     undelivered: list[Candidate] = []
+    channels = bool(cfg.ntfy_topic) + bool(cfg.discord_webhook)
     for c in candidates:
         if not should_push(item, c):
             continue
         title, body = format_candidate(item, c, cfg.currency)
-        tried = failed = 0
-        if cfg.ntfy_topic:
-            tried += 1
-            try:
-                r = requests.post(
-                    cfg.ntfy_server,
-                    json={
-                        "topic": cfg.ntfy_topic,
-                        "title": title,
-                        "message": body,
-                        "click": c.listing.url,
-                        "tags": ["moneybag"] if c.kind == "deal" else ["warning"],
-                        "priority": 4 if c.kind == "deal" else 3,
-                    },
-                    timeout=15,
-                )
-                r.raise_for_status()
-            except requests.RequestException as exc:
-                failed += 1
-                errors.append(f"ntfy: {exc}")
-        if cfg.discord_webhook:
-            tried += 1
-            try:
-                r = requests.post(cfg.discord_webhook, json={"content": f"**{title}**\n{body}"[:1900]}, timeout=15)
-                r.raise_for_status()
-            except requests.RequestException as exc:
-                failed += 1
-                errors.append(f"discord: {exc}")
-        if tried and failed == tried:
+        deal = c.kind == "deal"
+        errs = send_message(cfg, title, body, ["moneybag"] if deal else ["warning"], 4 if deal else 3, c.listing.url)
+        errors += errs
+        if channels and len(errs) == channels:
             undelivered.append(c)
     return errors, undelivered
 
 
 def send_message(cfg: AppConfig, title: str, body: str, tags: list[str] | None = None, priority: int = 3,
                  click: str | None = None) -> list[str]:
-    """One message to every configured channel. Returns error strings."""
+    """One message to every configured channel. Returns error strings, at most one per channel."""
     errors: list[str] = []
     if cfg.ntfy_topic:
         msg = {"topic": cfg.ntfy_topic, "title": title, "message": body, "priority": priority}
@@ -95,17 +80,13 @@ def send_message(cfg: AppConfig, title: str, body: str, tags: list[str] | None =
             msg["tags"] = tags
         if click:
             msg["click"] = click
-        try:
-            r = requests.post(cfg.ntfy_server, json=msg, timeout=15)
-            r.raise_for_status()
-        except requests.RequestException as exc:
-            errors.append(f"ntfy: {exc}")
+        err = _post(cfg.ntfy_server, msg)
+        if err:
+            errors.append(f"ntfy: {err}")
     if cfg.discord_webhook:
-        try:
-            r = requests.post(cfg.discord_webhook, json={"content": f"**{title}**\n{body}"[:1900]}, timeout=15)
-            r.raise_for_status()
-        except requests.RequestException as exc:
-            errors.append(f"discord: {exc}")
+        err = _post(cfg.discord_webhook, {"content": f"**{title}**\n{body}"[:1900]})
+        if err:
+            errors.append(f"discord: {err}")
     return errors
 
 

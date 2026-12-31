@@ -1,3 +1,5 @@
+// The web and iPhone versions have their own copy of this client in src/keel-budget.html (sfinFetch, sfinHostOk).
+// Change the rules in both.
 // SimpleFIN Bridge client for the desktop app. Runs in the main process, so the access key
 // never reaches the page. The key is encrypted with the operating system's keychain
 // (Keychain on Mac, DPAPI on Windows) through Electron's safeStorage.

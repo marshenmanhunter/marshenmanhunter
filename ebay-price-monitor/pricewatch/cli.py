@@ -8,8 +8,8 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 
-from . import notify
-from .config import AppConfig, credential_problems, load_config, mask
+from . import __version__, notify
+from .config import AppConfig, ConfigError, credential_problems, load_config, mask
 from .ebay import EbayClient, EbayError
 from .monitor import run_item
 from .report import SOLD_FOOTNOTE, export_csv, format_history, format_scan
@@ -194,11 +194,12 @@ def _default_config() -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="pricewatch", description="Track eBay prices and flag underpriced listings.")
+    p.add_argument("--version", action="version", version=f"pricewatch {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def add_config(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("-c", "--config", default=_default_config(), help="config file (default: config.yaml)")
-        sp.add_argument("--item", help="only this item (name or part of it)")
+        sp.add_argument("--item", help="only this item (name or part of it). Works for paused items too")
 
     sp = sub.add_parser("run", help="scan once, print results, send alerts")
     add_config(sp)
@@ -266,4 +267,8 @@ def _setup_output(log_path: str | None) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     _setup_output(getattr(args, "log", None))
-    return args.func(args)
+    try:
+        return args.func(args)
+    except ConfigError as exc:
+        print(exc, file=sys.stderr)
+        return 1

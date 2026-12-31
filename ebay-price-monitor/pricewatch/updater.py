@@ -30,7 +30,8 @@ DEFAULT_IMAGE = "ghcr.io/marshenmanhunter/pricewatch:latest"
 REV_LABEL = "org.opencontainers.image.revision"
 CHECK_EVERY = 6 * 3600
 RESULT_FILE = "update-result.json"
-SSH_COMMAND = "cd /var/lib/casaos/apps/pricewatch && sudo docker compose pull && sudo docker compose up -d"
+# Run in the folder that holds docker-compose.yml. That folder differs per NAS, so the page names it separately.
+SSH_COMMAND = "sudo docker compose pull && sudo docker compose up -d"
 
 ACCEPT = ", ".join([
     "application/vnd.oci.image.index.v1+json",

@@ -102,6 +102,9 @@ let BUILD;  // revision this page loaded with
 let updatePoll = null;
 let lastScanSeen = null;
 const onStateChange = [];
+let formDirty = false;  // typed but not saved: do not reload the page under it
+let updatedNotice = false;
+document.addEventListener("input", (e) => { if (e.target.closest("#app")) formDirty = true; });
 
 async function refreshState() {
   try {
@@ -110,7 +113,10 @@ async function refreshState() {
   CURRENCY = STATE.currency || "USD";
   const rev = STATE.update ? STATE.update.current : null;
   if (BUILD === undefined) BUILD = rev;
-  else if (rev && rev !== BUILD) { location.reload(); return; }  // an update just finished
+  else if (rev && rev !== BUILD) {  // an update just finished
+    if (!formDirty) { location.reload(); return; }
+    if (!updatedNotice) { updatedNotice = true; toast("pricewatch was updated. Save your changes, then reload the page.", true); }
+  }
   renderStatus();
   renderBanner();
   const sig = JSON.stringify(STATE.items.map((i) => [i.key, i.last && i.last.id, i.last_error_ts]));
@@ -124,15 +130,16 @@ function renderStatus() {
   el.replaceChildren();
   let dot = "ok", text;
   if (st.phase === "scanning") { dot = "busy"; text = "Scanning " + (st.current_item || "") + "..."; }
-  else if (!st.setup_ok) { dot = "bad"; text = st.problem || "Waiting for setup"; }
+  else if (!st.setup_ok) { dot = "bad"; text = "Not scanning"; }  // the banner says why
   else text = "Next scan " + until(st.next_full_at);
   el.append(h("span", {}, h("span", { class: "dot " + dot }), text));
-  el.append(h("span", { title: "eBay allows about 5,000 calls a day" }, "API today " + (st.calls_today || 0).toLocaleString()));
+  el.append(h("span", { class: "num" + (st.calls_today >= st.call_limit * 0.8 ? " badge warn" : ""), title: "eBay stops answering at about " + st.call_limit.toLocaleString() + " calls a day. Scan less often or fetch fewer pages to use fewer." },
+    (st.calls_today || 0).toLocaleString() + " of " + st.call_limit.toLocaleString() + " eBay calls today"));
   const b = h("button", { class: "primary", onclick: async () => {
     await busy(b, "Queued", () => api("POST", "/api/scan"));
     toast("Scan started. Results appear here as each item finishes.");
     setTimeout(refreshState, 800);
-  } }, "Scan now");
+  } }, "Scan all");
   if (!st.setup_ok) b.disabled = true;
   el.append(b);
 }
@@ -159,7 +166,7 @@ function renderBanner() {
   let msg = null, cls = "warn";
   if (st.config_error) { msg = "config.yaml has a problem: " + st.config_error; cls = "bad"; }
   else if (!st.has_keys) msg = "Add your eBay keys to start scanning.";
-  else if (st.problem && st.problem.indexOf("rejected") >= 0) { msg = "eBay rejected your keys. Open Settings to check them."; cls = "bad"; }
+  else if (st.problem_kind === "bad_keys") { msg = "eBay rejected your keys. Open Settings to check them."; cls = "bad"; }
   else if (st.problem && st.phase !== "scanning") msg = st.problem;
   const up = st.update;
   if (!msg && up && up.installing) {
@@ -433,8 +440,7 @@ async function pageHome(app) {
       h("div", { class: "muted small" }, items.length + " items, " + active + " active. Scans every " + st.interval + " min.")),
       h("div", { class: "actions" }, h("a", { class: "btn primary", href: "#/add" }, "+ Add item"))),
     h("div", { class: "summary-line" },
-      h("span", {}, "API calls today ", h("b", { class: "num" }, (st.calls_today || 0).toLocaleString()), " of 5,000"),
-      h("span", {}, "Expected per day ", h("b", { class: "num" }, "about " + (st.calls_est_day || 0).toLocaleString())),
+      h("span", {}, "Expected eBay calls per day ", h("b", { class: "num" }, "about " + (st.calls_est_day || 0).toLocaleString())),
       st.archived ? h("a", { href: "#/archived" }, st.archived + " archived") : null),
     h("div", { class: "grid" }, items.map(itemCard), h("a", { class: "card add-card", href: "#/add" }, "+ Add an item to watch")));
 }
@@ -444,8 +450,14 @@ function itemCard(it) {
   const soldOk = last && (last.sold_n || 0) >= it.sold_min_sample;
   const headline = soldOk ? last.sold_median : last && last.median;
   const delta = it.change_7d;
-  const card = h("a", { class: "card item-card" + (it.enabled ? "" : " paused"), href: "#/item/" + it.key },
-    h("div", {}, h("div", { class: "title" }, it.name), h("div", { class: "q" }, "\u201c" + it.query + "\u201d")),
+  const act = (label, aria, call, done) => {
+    const b = h("button", { "aria-label": aria, onclick: async () => {
+      try { await busy(b, "...", call); toast(done); await refreshState(); route(); } catch (e) { toast(e.message, true); }
+    } }, label);
+    return b;
+  };
+  const card = h("div", { class: "card item-card" + (it.enabled ? "" : " paused") },
+    h("div", {}, h("a", { class: "title", href: "#/item/" + it.key }, it.name), h("div", { class: "q" }, "\u201c" + it.query + "\u201d")),
     h("div", {},
       h("div", { class: "big num" }, headline != null ? money(headline) : "n/a"),
       h("div", { class: "small muted" }, soldOk ? "likely-sold median (" + last.sold_n + " sales, " : "asking median" + (last ? " (" : ""),
@@ -459,15 +471,21 @@ function itemCard(it) {
       statusText(it),
       it.outlier_count ? h("span", { class: "badge good" }, it.outlier_count + " below market") : null,
       it.last_error ? h("span", { class: "badge bad", title: it.last_error }, "Last scan failed") : null),
-    it.cheapest ? h("div", { class: "small" }, h("span", { class: "muted" }, "Cheapest: "), h("b", { class: "num" }, money(it.cheapest.last_total)), " ", h("span", { class: "muted" }, it.cheapest.title.slice(0, 60))) : null,
+    it.cheapest ? h("div", { class: "small" },
+      h("div", {}, h("span", { class: "muted" }, "Cheapest now "), h("b", { class: "num" }, money(it.cheapest.last_total)), it.cheapest.condition ? h("span", { class: "muted" }, " \u00b7 " + it.cheapest.condition) : null),
+      h("div", { class: "muted one-line", title: it.cheapest.title }, it.cheapest.title)) : null,
     h("div", { class: "small muted" }, last ? "Scanned " + ago(last.ts) : (it.enabled ? "First scan soon" : ""),
       it.enabled && it.next_scan_at ? ", next " + until(it.next_scan_at) : "",
-      it.every ? " (every " + it.every + " min)" : ""));
+      it.every ? " (every " + it.every + " min)" : ""),
+    h("div", { class: "actions card-actions" },
+      it.enabled ? act("Scan", "Scan " + it.name + " now", () => api("POST", `/api/items/${it.key}/scan`), "Scanning " + it.name + ".") : null,
+      act(it.enabled ? "Pause" : "Resume", (it.enabled ? "Pause " : "Resume ") + it.name, () => api("POST", `/api/items/${it.key}/enabled`, { enabled: !it.enabled }), it.enabled ? "Paused. History is kept." : "Resumed. Scanning now."),
+      h("a", { class: "btn", href: "#/edit/" + it.key, "aria-label": "Edit " + it.name }, "Edit")));
   return card;
 }
 
 let itemRange = 30;
-let itemTab = "outliers";
+let itemTab = null;  // the tab you picked. Until then: below market, or cheapest when nothing is
 
 async function pageItem(app, key) {
   setNav("home");
@@ -483,7 +501,7 @@ async function pageItem(app, key) {
     const scanBtn = h("button", { class: "primary", onclick: async () => {
       await busy(scanBtn, "Queued", () => api("POST", `/api/items/${key}/scan`));
       toast("Scanning " + d.name + ". This page updates when it finishes.");
-    } }, "Scan now");
+    } }, "Scan this item");
     actions.append(scanBtn,
       h("a", { class: "btn", href: "#/edit/" + key }, "Edit"),
       h("button", { onclick: async () => {
@@ -537,10 +555,11 @@ async function pageItem(app, key) {
     ["changes", "Changes and alerts", d.events.length + d.alerts.length],
   ];
   const body = h("div", { class: "card" });
+  let tab = itemTab || (d.outliers.length || !d.cheapest.length ? "outliers" : "cheapest");
   const tabBar = h("div", { class: "tabs" }, tabs.map(([id, lab, n]) =>
-    h("button", { class: itemTab === id ? "on" : "", onclick: () => { itemTab = id; renderTab(); tabBar.querySelectorAll("button").forEach((b, i) => b.classList.toggle("on", tabs[i][0] === id)); } },
+    h("button", { class: tab === id ? "on" : "", onclick: () => { tab = itemTab = id; renderTab(); tabBar.querySelectorAll("button").forEach((b, i) => b.classList.toggle("on", tabs[i][0] === id)); } },
       lab, h("span", { class: "count" }, n))));
-  function renderTab() { render(body, tabContent(itemTab, d, key, last)); }
+  function renderTab() { render(body, tabContent(tab, d, key, last)); }
   renderTab();
 
   render(app, 
@@ -1049,7 +1068,7 @@ function updatesCard() {
     } }), "Install new versions on their own, between scans");
     const manual = !up.can_install && up.current ? h("div", { class: "box small mt12" },
       h("b", {}, "The Update button needs one change."), " ", up.why_not ? "Right now " + up.why_not + ". " : "",
-      "Reinstall with the newest compose file from the README (ZimaOS section), which adds it. Or update by hand over SSH:",
+      "Reinstall with the newest compose file from the README (ZimaOS section), which adds it. Or update by hand over SSH, in the folder that holds docker-compose.yml (on ZimaOS: /var/lib/casaos/apps/pricewatch):",
       h("div", { class: "topic-line" }, h("code", { class: "cmd" }, up.ssh_command), copyButton(up.ssh_command))) : null;
     const last = up.last_result ? h("p", { class: "small muted mt10" }, "Last update " + ago(up.last_result.ts) + ": " + up.last_result.message + ".") : null;
     render(card, h("h2", {}, "Updates"),
@@ -1084,6 +1103,7 @@ async function route() {
   hideTip();
   const slot = h("div");
   currentSlot = slot;
+  formDirty = false;
   const parts = location.hash.replace(/^#\/?/, "").split("/");
   try {
     if (!parts[0]) { await pageHome(slot); onStateChange.push(() => pageHome(slot)); }

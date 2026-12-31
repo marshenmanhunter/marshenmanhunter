@@ -43,6 +43,9 @@ To publish a release: change `version` in `package.json`, update `release-notes.
 the repository's Actions tab, choose **Release Keel → Run workflow** on your branch, or push a tag named
 `v` plus the version, for example `v2.4.0`. The workflow builds both apps and publishes them.
 
+Keyboard shortcuts: `/` searches transactions, `n` adds one, Escape closes a dialog.
+Deletes offer Undo for 10 seconds, or until your next change.
+
 ## Windows
 
 1. Download `Keel-Setup-2.3.0.exe` from the Releases page. Use the installer: it is the version that updates itself.

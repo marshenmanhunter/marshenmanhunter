@@ -383,6 +383,7 @@ cd /var/lib/casaos/apps/pricewatch && sudo docker compose pull && sudo docker co
 - **Edit:** change anything about an item. Renaming keeps its history. Changing the search drops listings that stop matching without counting them as sales, so the likely-sold price stays honest.
 - **Remove** moves an item to **Archived** with its history. Restore it later, merge its history into another item, or delete it for good.
 - **Settings:** eBay keys, your zip code, a guided phone alert setup, Discord, minutes between scans, updates, and an optional page password.
+- **Over https:** if you put the page behind a reverse proxy with https, set `PRICEWATCH_HTTPS: "1"` in the compose file. The login cookie then never travels over plain http, so the plain http address stops accepting logins.
 - **Log:** the live scan output.
 - **Scan now** at the top runs every item at once. Each item page has its own Scan now.
 
@@ -553,7 +554,7 @@ Same on every system, inside the activated virtualenv.
 | `python -m pricewatch run` | One scan of every item. Prints stats and outliers, sends alerts. |
 | `python -m pricewatch run --item deck` | One item only (matches part of the name). |
 | `python -m pricewatch run --log pricewatch.log` | Same, output appended to a file. |
-| `python -m pricewatch loop --every 60` | Scan every 60 minutes until Ctrl+C. Simple alternative to step 5. |
+| `python -m pricewatch loop --every 60` | Scan every 60 minutes until Ctrl+C. Simple alternative to step 5. It ignores each item's own schedule. Use `serve` for that. |
 | `python -m pricewatch serve --data DIR` | Run forever with the web page at http://localhost:8399 (`--port` to change it, `--no-web` to skip it). Waits for keys, survives errors, logs to DIR/pricewatch.log. The Docker image runs this. On a computer it works too: your items then live on the web page instead of config.yaml. |
 | `python -m pricewatch report` | Trend per item: daily median chart, 1d/7d/30d change, likely-sold median, cheapest listings. |
 | `python -m pricewatch report --csv prices.csv` | Export every scan for a spreadsheet. |
