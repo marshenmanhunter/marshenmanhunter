@@ -582,7 +582,7 @@ function tabContent(tab, d, key, last) {
   if (tab === "excluded") {
     if (!d.excluded.length) return empty("Nothing was filtered out in the last scan.");
     const counts = {};
-    d.excluded.forEach((l) => { const k = (l.exclude_reason || "").split(" (options:")[0].replace(/^(multi-option listing, option lookup failed).*/, "$1"); counts[k] = (counts[k] || 0) + 1; });
+    d.excluded.forEach((l) => { const k = (l.exclude_reason || "").split(" (options:")[0].replace(/^(multi-option listing, option lookup failed).*/, "$1").replace(/^(stock check failed).*/, "$1"); counts[k] = (counts[k] || 0) + 1; });
     return [h("p", { class: "muted small" }, "What your filters removed in the last scan. If a real match shows up here, loosen the filter that caught it."),
       h("div", { class: "chips mb8" }, Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([r, n]) => h("span", { class: "chip" }, r + " \u00d7" + n))),
       ...d.excluded.map((l) => listingRow(l, [h("span", { class: "badge warn" }, l.exclude_reason)]))];
@@ -762,6 +762,8 @@ function renderPreview(box, r) {
   if (r.option_groups) kids.push(h("p", { class: "small" }, r.option_groups + (r.option_groups === 1 ? " listing has" : " listings have") +
     " several options (storage, color, size). " + r.priced_by_option + " of them " + (r.priced_by_option === 1 ? "has" : "have") +
     " an option that matches your filters, priced at that option. Their titles show the option in [brackets]."));
+  if (r.unbuyable) kids.push(h("p", { class: "small" }, r.unbuyable + (r.unbuyable === 1 ? " cheap listing is" : " cheap listings are") + " sold out or ended on eBay, so " + (r.unbuyable === 1 ? "it was" : "they were") + " filtered out."));
+  (r.check_warnings || []).forEach((w) => kids.push(h("div", { class: "box warn small" }, w)));
   if (r.reasons.length) kids.push(h("h3", {}, "Filtered out"), h("ul", { class: "reason-list" }, r.reasons.map(([k, n]) => h("li", {}, k + " \u00d7" + n))));
   if (r.cheapest.length) kids.push(h("h3", { class: "mt14" }, "Cheapest clean listings"), ...r.cheapest.map((l) => listingRow(l)));
   if (r.excluded_examples.length) kids.push(h("details", { class: "mt12" }, h("summary", {}, "Examples of filtered-out listings"),

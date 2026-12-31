@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 import requests
 
@@ -20,7 +20,9 @@ RETRY_STATUS = {429, 500, 502, 503, 504}
 
 
 class EbayError(RuntimeError):
-    pass
+    def __init__(self, msg: str, status: int | None = None):
+        super().__init__(msg)
+        self.status = status
 
 
 class EbayAuthError(EbayError):
@@ -141,7 +143,7 @@ class EbayClient:
             if resp.status_code in RETRY_STATUS and attempt < 3:
                 time.sleep(2 ** (attempt + 1))
                 continue
-            raise EbayError(f"{what} failed ({resp.status_code}): {resp.text[:300]}")
+            raise EbayError(f"{what} failed ({resp.status_code}): {resp.text[:300]}", resp.status_code)
         raise EbayError(f"{what} failed after retries")
 
     def variations(self, group_id: str) -> list[dict[str, Any]]:
@@ -149,30 +151,48 @@ class EbayClient:
         data = self._get(self.items_url + "get_items_by_item_group", {"item_group_id": group_id}, "option lookup")
         return data.get("items") or []
 
+    def _items(self, batch: list[str]) -> list[dict[str, Any]]:
+        """Look up a batch. If eBay refuses the whole batch over one bad id (an ended listing, or
+        the parent of a multi-option listing), split it to find the bad ones and skip only those."""
+        try:
+            return self._get(self.items_url, {"item_ids": ",".join(batch)}, "stock check").get("items") or []
+        except EbayError as exc:
+            if exc.status not in (400, 404) or len(batch) == 1:
+                if exc.status in (400, 404):
+                    return []  # this id has no single-item record; the caller checks for options
+                raise
+        half = len(batch) // 2
+        return self._items(batch[:half]) + self._items(batch[half:])
+
     def availability(self, item_ids: list[str]) -> dict[str, dict[str, Any]]:
         """Stock for listings, 20 per API call: {item_id: {"status", "qty", "ended"}}.
 
         Search results can include sold-out listings. eBay's item lookup reports stock as
-        IN_STOCK, LIMITED_STOCK or OUT_OF_STOCK. Listings it says nothing about are left out."""
+        IN_STOCK, LIMITED_STOCK or OUT_OF_STOCK, and names the group when the id is one option of a
+        multi-option listing. Listings it says nothing about are left out."""
         out: dict[str, dict[str, Any]] = {}
         now = time.time()
+        items: list[dict[str, Any]] = []
         for i in range(0, len(item_ids), 20):
-            batch = item_ids[i:i + 20]
-            data = self._get(self.items_url, {"item_ids": ",".join(batch)}, "stock check")
-            for it in data.get("items") or []:
-                est = it.get("estimatedAvailabilities") or []
-                statuses = {e.get("estimatedAvailabilityStatus") for e in est} - {None}
-                qtys = [e["estimatedAvailableQuantity"] for e in est if isinstance(e.get("estimatedAvailableQuantity"), int)]
-                ended = False
-                end = it.get("itemEndDate")
-                if end:
-                    try:
-                        ended = datetime.fromisoformat(end.replace("Z", "+00:00")).timestamp() < now
-                    except ValueError:
-                        pass
-                status = "OUT_OF_STOCK" if (statuses and statuses <= {"OUT_OF_STOCK"}) or (qtys and max(qtys) <= 0) else \
-                    ("LIMITED_STOCK" if "LIMITED_STOCK" in statuses else ("IN_STOCK" if statuses else None))
-                out[it.get("itemId")] = {"status": status, "qty": max(qtys) if qtys else None, "ended": ended}
+            items.extend(self._items(item_ids[i:i + 20]))
+        for it in items:
+            est = it.get("estimatedAvailabilities") or []
+            statuses = {e.get("estimatedAvailabilityStatus") for e in est} - {None}
+            qtys = [e["estimatedAvailableQuantity"] for e in est if isinstance(e.get("estimatedAvailableQuantity"), int)]
+            ended = False
+            end = it.get("itemEndDate")
+            if end:
+                try:
+                    ended = datetime.fromisoformat(end.replace("Z", "+00:00")).timestamp() < now
+                except ValueError:
+                    pass
+            status = "OUT_OF_STOCK" if (statuses and statuses <= {"OUT_OF_STOCK"}) or (qtys and max(qtys) <= 0) else \
+                ("LIMITED_STOCK" if "LIMITED_STOCK" in statuses else ("IN_STOCK" if statuses else None))
+            group = (it.get("primaryItemGroup") or {}).get("itemGroupId")
+            if not group and it.get("itemGroupHref"):
+                group = (parse_qs(urlparse(it["itemGroupHref"]).query).get("item_group_id") or [None])[0]
+            out[it.get("itemId")] = {"status": status, "qty": max(qtys) if qtys else None, "ended": ended,
+                                     "group_id": group}
         return out
 
     def search(self, item: ItemConfig) -> SearchResult:

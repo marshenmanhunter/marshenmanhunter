@@ -1273,7 +1273,9 @@ class StockCheckTest(unittest.TestCase):
                            "v1|91|0": {"status": "LIMITED_STOCK", "qty": 1, "ended": False},
                            "v1|92|0": {"status": "IN_STOCK", "qty": 3, "ended": True}})
         rep = run_item(self.item, src, self.store, T0, "USD")
-        self.assertEqual(sorted(src.checked[0]), ["v1|90|0", "v1|91|0", "v1|92|0"])  # only the deals
+        self.assertTrue({"v1|90|0", "v1|91|0", "v1|92|0"} <= set(src.checked[0]))  # the cheap end is verified
+        asked = [i for call in src.checked for i in call]
+        self.assertEqual(len(asked), len(set(asked)))  # later rounds only ask about new listings
         self.assertEqual([c.listing.item_id for c in rep.new_alerts], ["v1|91|0"])
         self.assertIn("only 1 left", rep.new_alerts[0].flags)
         self.assertEqual(rep.unbuyable, 2)
@@ -1289,8 +1291,10 @@ class StockCheckTest(unittest.TestCase):
     def test_back_in_stock_comes_back(self):
         src = self.source({"v1|90|0": {"status": "OUT_OF_STOCK", "qty": 0, "ended": False}})
         run_item(self.item, src, self.store, T0, "USD")
-        src.availability = lambda ids: {}
+        src.availability = lambda ids: {i: {"status": "IN_STOCK", "qty": 2, "ended": False} for i in ids}
         rep = run_item(self.item, src, self.store, T0 + timedelta(hours=1), "USD")
+        self.assertNotIn("v1|90|0", [c.listing.item_id for c in rep.candidates])  # sold-out result reused for 2 hours
+        rep = run_item(self.item, src, self.store, T0 + timedelta(hours=3), "USD")
         self.assertIn("v1|90|0", [c.listing.item_id for c in rep.candidates])
 
     def test_failed_check_never_blocks_alerts(self):
@@ -1303,8 +1307,12 @@ class StockCheckTest(unittest.TestCase):
                                "check_stock": False})
         src = self.source({"v1|90|0": {"status": "OUT_OF_STOCK", "qty": 0, "ended": False}})
         rep = run_item(item, src, self.store, T0, "USD")
-        self.assertEqual(src.checked, [])
-        self.assertEqual(len(rep.new_alerts), 3)
+        self.assertEqual(len(rep.new_alerts), 3)  # sold-out listing kept: you turned the check off
+        item2 = build_item({}, {"name": "Deck", "query": "steam deck oled", "require_words": ["oled"], "baseline": "asking",
+                                "check_stock": False, "check_variations": False})
+        src2 = self.source({})
+        run_item(item2, src2, Store(os.path.join(self.tmp.name, "t2.db")), T0, "USD")
+        self.assertEqual(src2.checked, [])  # both checks off: no lookups at all
 
 
 def variant(vid, price, storage, color="White", stock="IN_STOCK", qty=3, ship=0.0):
@@ -1454,3 +1462,139 @@ class OptionWordsTest(unittest.TestCase):
         flt = ListingFilter(["oled", "512"], ["1tb"], "USD")
         self.assertEqual(flt.reject_reason(normalize(raw(1, 500, title="Steam Deck OLED 512GB not 1TB"))), "title has '1tb'")
         self.assertIsNone(flt.reject_reason(normalize(raw(2, 500, title="Steam Deck OLED 512GB"))))
+
+
+class DisguisedListingsTest(unittest.TestCase):
+    """What you saw on your NAS: cheap options passing as the option you want, and sold-out listings."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(os.path.join(self.tmp.name, "t.db"))
+        self.item = build_item({}, {"name": "Deck", "query": "steam deck oled", "require_words": ["oled", "512gb"],
+                                    "exclude_words": ["1tb"], "baseline": "asking"})
+        self.src = FakeSource()
+        self.src.listings = [raw(i, 500 + i * 2) for i in range(40)]
+        self.src.stock = {}
+        self.src.groups = {}
+        self.src.asked = []
+
+        def availability(ids):
+            self.src.asked.extend(ids)
+            return {i: self.src.stock.get(i, {"status": "IN_STOCK", "qty": 5, "ended": False, "group_id": None})
+                    for i in ids if i in self.src.stock or i.startswith("v1|")}
+        self.src.availability = availability
+        self.src.variations = lambda gid: self.src.groups[gid]
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def ids(self, rep):
+        return {l.item_id: l for l in rep.kept}
+
+    def test_option_without_group_marker_is_priced_by_your_option(self):
+        # search returns one option of a listing with no group fields: its title names every size
+        self.src.listings.append(raw(888, 280, title="Steam Deck OLED 512GB 64GB"))
+        self.src.stock["v1|888|0"] = {"status": "IN_STOCK", "qty": 3, "ended": False, "group_id": "888"}
+        self.src.groups["888"] = [dict(variant(1, 280, "64GB"), itemId="v1|888|1"),
+                                  dict(variant(2, 545, "512GB"), itemId="v1|888|2")]
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        got = self.ids(rep)["v1|888|0"]
+        self.assertEqual(got.total, 545)
+        self.assertIn("[Storage: 512GB]", got.title)
+
+    def test_option_id_in_search_counts_as_a_group(self):
+        r = raw(999, 290, title="Steam Deck OLED 64GB 512GB")
+        r["itemId"] = "v1|999|5"  # an option's own id, no group fields
+        self.src.listings.append(r)
+        self.src.groups["999"] = [dict(variant(5, 290, "64GB"), itemId="v1|999|5"),
+                                  dict(variant(6, 530, "512 GB"), itemId="v1|999|6")]
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        got = self.ids(rep)["v1|999|5"]
+        self.assertEqual((got.total, got.variant_id), (530, "v1|999|6"))  # "512gb" matches "512 GB"
+
+    def test_group_without_your_option_is_filtered(self):
+        self.src.listings.append(raw(777, 270, title="Steam Deck OLED 512GB 64GB"))
+        self.src.stock["v1|777|0"] = {"status": "IN_STOCK", "qty": 3, "ended": False, "group_id": "777"}
+        self.src.groups["777"] = [dict(variant(1, 270, "64GB"), itemId="v1|777|1"),
+                                  dict(variant(4, 600, "1TB"), itemId="v1|777|4")]
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        self.assertNotIn("v1|777|0", self.ids(rep))
+        self.assertIn("no option matches", dict((l.item_id, r) for l, r in rep.excluded)["v1|777|0"])
+        self.assertFalse(any(c.listing.item_id == "v1|777|0" for c in rep.candidates))
+
+    def test_options_with_no_details_are_not_guessed(self):
+        self.src.listings.append(raw(666, 260, title="Steam Deck OLED 512GB 64GB"))
+        self.src.stock["v1|666|0"] = {"status": "IN_STOCK", "qty": 3, "ended": False, "group_id": "666"}
+        bare = [{"itemId": f"v1|666|{i}", "title": "Steam Deck OLED 512GB 64GB", "price": {"value": p, "currency": "USD"},
+                 "shippingOptions": [], "conditionId": "3000"} for i, p in ((1, "260.00"), (2, "540.00"))]
+        self.src.groups["666"] = bare
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        self.assertNotIn("v1|666|0", self.ids(rep))
+
+    def test_sold_out_cheap_listing_never_enters_the_stats(self):
+        self.src.listings.append(raw(555, 300))
+        self.src.stock["v1|555|0"] = {"status": "OUT_OF_STOCK", "qty": 0, "ended": False, "group_id": None}
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        self.assertNotIn("v1|555|0", self.ids(rep))
+        self.assertEqual(dict((l.item_id, r) for l, r in rep.excluded)["v1|555|0"], "out of stock")
+        self.assertGreater(rep.asking.min, 300)
+
+    def test_ended_listing_is_dropped_even_when_it_is_not_a_deal(self):
+        self.src.stock["v1|0|0"] = {"status": "IN_STOCK", "qty": 0, "ended": True, "group_id": None}
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        self.assertNotIn("v1|0|0", self.ids(rep))
+
+    def test_results_are_reused(self):
+        run_item(self.item, self.src, self.store, T0, "USD")
+        n = len(self.src.asked)
+        run_item(self.item, self.src, self.store, T0 + timedelta(minutes=30), "USD")
+        self.assertEqual(len(self.src.asked), n)
+        run_item(self.item, self.src, self.store, T0 + timedelta(hours=3), "USD")
+        self.assertGreater(len(self.src.asked), n)
+
+    def test_failed_check_keeps_the_scan_going(self):
+        def boom(ids):
+            raise RuntimeError("eBay 500")
+        self.src.availability = boom
+        rep = run_item(self.item, self.src, self.store, T0, "USD")
+        self.assertEqual(len(rep.kept), 40)
+        self.assertTrue(any("stock check failed" in w for w in rep.warnings))
+
+
+class BatchSplitTest(unittest.TestCase):
+    def test_one_bad_id_does_not_sink_the_batch(self):
+        class ItemsSession(FakeSession):
+            def get(self, url, headers=None, params=None, timeout=None):
+                ids = params["item_ids"].split(",")
+                self.gets.append(ids)
+                if "v1|7|0" in ids:  # eBay refuses the parent of a multi-option listing
+                    return FakeResp(400, {"errors": [{"errorId": 11006}]})
+                return FakeResp(200, {"items": [
+                    {"itemId": i, "estimatedAvailabilities": [{"estimatedAvailabilityStatus": "IN_STOCK"}],
+                     "primaryItemGroup": {"itemGroupId": "55"} if i == "v1|3|2" else None} for i in ids]})
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "c.yaml")
+        with open(path, "w") as fh:
+            fh.write("ebay:\n  client_id: id\n  client_secret: secret\nitems:\n  - name: Deck\n    query: steam deck\n")
+        sess = ItemsSession(total=0)
+        ids = [f"v1|{i}|0" for i in range(20)]
+        ids[3] = "v1|3|2"
+        got = EbayClient(load_config(path), session=sess).availability(ids)
+        self.assertEqual(set(got), set(ids) - {"v1|7|0"})
+        self.assertEqual(got["v1|3|2"]["group_id"], "55")
+        self.assertLessEqual(len(sess.gets), 11)  # split in halves, not 20 single calls
+
+
+class OptionTitlesTest(unittest.TestCase):
+    def test_options_told_apart_by_title(self):
+        from pricewatch.listing import ListingFilter, normalize
+        from pricewatch.variations import pick
+
+        vs = [{"itemId": "v1|5|1", "title": "Steam Deck OLED 64GB", "price": {"value": "300.00", "currency": "USD"}},
+              {"itemId": "v1|5|2", "title": "Steam Deck OLED 512GB", "price": {"value": "530.00", "currency": "USD"}}]
+        group = normalize(raw(5, 300, title="Steam Deck OLED 64GB 512GB"))
+        best, _ = pick(group, vs, ListingFilter(["oled", "512gb"], [], "USD"), True)
+        self.assertEqual(best.total, 530)

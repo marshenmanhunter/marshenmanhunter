@@ -89,7 +89,8 @@ def normalize(raw: dict[str, Any], include_shipping: bool = True) -> Listing | N
         buying_options=list(raw.get("buyingOptions") or []),
         seller_score=_int(seller.get("feedbackScore")),
         seller_pct=_float(seller.get("feedbackPercentage")),
-        is_variation_group=bool(raw.get("itemGroupType") or raw.get("itemGroupHref")),
+        # A group marker, or an id that names one option ("v1|<listing>|<option>", option not 0)
+        is_variation_group=bool(raw.get("itemGroupType") or raw.get("itemGroupHref") or _is_option_id(item_id)),
         image_url=image,
     )
 
@@ -99,6 +100,11 @@ def reason_key(reason: str) -> str:
     if reason.startswith("multi-option listing, option lookup failed"):
         return "multi-option listing, option lookup failed"
     return reason.split(" (options:", 1)[0]
+
+
+def _is_option_id(item_id: str) -> bool:
+    parts = (item_id or "").split("|")
+    return len(parts) == 3 and parts[2] not in ("", "0")
 
 
 def _clean(text: str) -> str:
@@ -149,14 +155,18 @@ class ListingFilter:
             # option. So must a size or number when the options differ by numbers, even if no option
             # has it: the title often lists options that are sold out or gone.
             names_option = word in options or (numeric_options and SIZE_WORD.match(word) is not None)
-            target = own if options and names_option else title
-            if word not in target:
-                return f"option is not '{word}'" if target is own else f"missing '{word}'"
+            if options and names_option:
+                if word.replace(" ", "") not in own.replace(" ", ""):  # "512gb" matches "512 GB"
+                    return f"option is not '{word}'"
+            elif word not in title:
+                return f"missing '{word}'"
         for word, rx in self.exclude:
             names_option = bool(rx.search(options)) or (numeric_options and SIZE_WORD.match(_clean(word)) is not None)
-            target = own if options and names_option else title
-            if rx.search(target):
-                return f"option is '{word}'" if target is own else f"title has '{word}'"
+            if options and names_option:
+                if rx.search(own) or rx.search(own.replace(" ", "")):
+                    return f"option is '{word}'"
+            elif rx.search(title):
+                return f"title has '{word}'"
         if self.min_price is not None and listing.total < self.min_price:
             return f"below min_price {self.min_price}"
         if self.max_price is not None and listing.total > self.max_price:

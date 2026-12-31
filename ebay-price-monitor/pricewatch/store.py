@@ -120,6 +120,12 @@ CREATE TABLE IF NOT EXISTS watch_items (
     updated TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS stock_cache (
+    lookup_id TEXT PRIMARY KEY,
+    ts TEXT NOT NULL,
+    info TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS variation_cache (
     group_id TEXT PRIMARY KEY,
     ts TEXT NOT NULL,
@@ -364,6 +370,28 @@ class Store:
         )
         self.conn.commit()
         return len(hit)
+
+    def stock_cache_get(self, ids: list[str], fresh_after: datetime) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for k in range(0, len(ids), 500):
+            chunk = ids[k:k + 500]
+            q = "SELECT lookup_id, ts, info FROM stock_cache WHERE lookup_id IN (%s)" % ",".join("?" * len(chunk))
+            for r in self.conn.execute(q, chunk):
+                try:
+                    if datetime.fromisoformat(r["ts"]) >= fresh_after:
+                        out[r["lookup_id"]] = json.loads(r["info"])
+                except (TypeError, ValueError):
+                    pass
+        return out
+
+    def stock_cache_put(self, info: dict[str, dict], ts: datetime) -> None:
+        now = _iso(ts)
+        self.conn.executemany(
+            "INSERT INTO stock_cache (lookup_id, ts, info) VALUES (?,?,?) "
+            "ON CONFLICT(lookup_id) DO UPDATE SET ts=excluded.ts, info=excluded.info",
+            [(k, now, json.dumps(v)) for k, v in info.items()])
+        self.conn.execute("DELETE FROM stock_cache WHERE ts < ?", (_iso(ts - timedelta(days=2)),))
+        self.conn.commit()
 
     def variation_cache_get(self, group_id: str) -> dict | None:
         r = self.conn.execute("SELECT ts, shown_total, variants FROM variation_cache WHERE group_id=?", (group_id,)).fetchone()

@@ -11,7 +11,7 @@ from .config import ItemConfig
 from .ebay import SearchResult
 from .listing import Listing, ListingFilter, normalize, reason_key
 from .stats import Summary, robust_z, summarize
-from . import variations
+from . import variations, verify
 from .store import GONE_SEARCH_CHANGED, Store
 
 
@@ -61,6 +61,8 @@ class ItemReport:
     unbuyable: int = 0  # cheap listings skipped because they are sold out or ended
     option_lookups: int = 0  # multi-option listings looked up on eBay this scan
     priced_by_option: int = 0  # multi-option listings priced by the option you want
+    verified: set = field(default_factory=set)  # listings checked against eBay this scan
+    stock: dict = field(default_factory=dict)  # item_id -> stock info for low-stock listings
     warnings: list[str] = field(default_factory=list)
 
 
@@ -109,7 +111,14 @@ def classify(listing: Listing, base: Summary, label: str, item: ItemConfig) -> C
 def _drop_unbuyable(rep: "ItemReport", source, store: Store, item: ItemConfig, now: datetime) -> None:
     """Search can return sold-out listings. Check stock on deal candidates and move the ones you
     cannot buy to the filtered list, so they never alert and never count as sales."""
-    lookup = {c.listing.variant_id or c.listing.item_id: c.listing.item_id for c in rep.candidates[:STOCK_CHECK_MAX]}
+    for c in rep.candidates:  # stock already known from verification
+        info = rep.stock.get(c.listing.item_id)
+        if info and info.get("qty"):
+            c.flags.append(f"only {info['qty']} left")
+    todo = [c for c in rep.candidates[:STOCK_CHECK_MAX] if c.listing.item_id not in rep.verified]
+    if not todo:
+        return
+    lookup = {c.listing.variant_id or c.listing.item_id: c.listing.item_id for c in todo}
     ids = list(lookup.values())
     try:
         found = source.availability(list(lookup))
@@ -126,7 +135,7 @@ def _drop_unbuyable(rep: "ItemReport", source, store: Store, item: ItemConfig, n
             bad[iid] = ENDED
         elif info.get("status") == "OUT_OF_STOCK":
             bad[iid] = OUT_OF_STOCK
-    for c in rep.candidates:
+    for c in todo:
         info = stock.get(c.listing.item_id) or {}
         if c.listing.item_id not in bad and info.get("status") == "LIMITED_STOCK" and info.get("qty"):
             c.flags.append(f"only {info['qty']} left")
@@ -136,7 +145,7 @@ def _drop_unbuyable(rep: "ItemReport", source, store: Store, item: ItemConfig, n
     rep.candidates = [c for c in rep.candidates if c.listing.item_id not in bad]
     rep.kept = [l for l in rep.kept if l.item_id not in bad]
     rep.excluded.extend(pairs)
-    rep.unbuyable = len(pairs)
+    rep.unbuyable += len(pairs)
     store.mark_filtered(item.key, pairs, now)  # a sold-out listing that later vanishes is not a sale we saw
     store.upsert_excluded(item.key, pairs, now)
     rep.warnings.append(f"skipped {len(pairs)} cheap listing(s) that are sold out or ended.")
@@ -172,6 +181,9 @@ def run_item(
             rep.excluded.append((listing, reason))
         else:
             rep.kept.append(listing)
+
+    # the cheap end of search results hides sold-out listings and options in disguise: check them
+    verify.run(rep, source, store, item, flt, now)
 
     sample = [l for l in rep.kept if l.item_id in main_ids]
     if len(sample) >= item.min_sample:
