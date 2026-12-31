@@ -42,14 +42,19 @@ def should_push(item: ItemConfig, c: Candidate) -> bool:
     return c.kind == "deal" or item.notify_suspicious
 
 
-def send(cfg: AppConfig, item: ItemConfig, candidates: list[Candidate]) -> list[str]:
-    """Push alerts. Returns error strings instead of raising so one bad channel never stops a scan."""
+def send(cfg: AppConfig, item: ItemConfig, candidates: list[Candidate]) -> tuple[list[str], list[Candidate]]:
+    """Push alerts. Returns (error strings, candidates that reached no channel at all) instead of
+    raising, so one bad channel never stops a scan. A candidate that got through on one channel
+    counts as delivered: sending it again would repeat it there on every scan."""
     errors: list[str] = []
+    undelivered: list[Candidate] = []
     for c in candidates:
         if not should_push(item, c):
             continue
         title, body = format_candidate(item, c, cfg.currency)
+        tried = failed = 0
         if cfg.ntfy_topic:
+            tried += 1
             try:
                 r = requests.post(
                     cfg.ntfy_server,
@@ -65,14 +70,19 @@ def send(cfg: AppConfig, item: ItemConfig, candidates: list[Candidate]) -> list[
                 )
                 r.raise_for_status()
             except requests.RequestException as exc:
+                failed += 1
                 errors.append(f"ntfy: {exc}")
         if cfg.discord_webhook:
+            tried += 1
             try:
                 r = requests.post(cfg.discord_webhook, json={"content": f"**{title}**\n{body}"[:1900]}, timeout=15)
                 r.raise_for_status()
             except requests.RequestException as exc:
+                failed += 1
                 errors.append(f"discord: {exc}")
-    return errors
+        if tried and failed == tried:
+            undelivered.append(c)
+    return errors, undelivered
 
 
 def send_message(cfg: AppConfig, title: str, body: str, tags: list[str] | None = None, priority: int = 3,
