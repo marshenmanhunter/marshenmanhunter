@@ -32,9 +32,31 @@ jobs:
         run: |
           python -m pip install -r requirements.txt
           python -m unittest discover -s tests
+          node --test tests/web.test.js
+
+      - name: Lint
+        working-directory: ebay-price-monitor
+        run: pipx run ruff check --select E9,F pricewatch tests
 
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
+
+      # Start the real container before publishing it. "healthy" means the web page answers.
+      - uses: docker/build-push-action@v6
+        with:
+          context: ebay-price-monitor
+          load: true
+          tags: pricewatch:test
+          cache-from: type=gha
+      - name: Start the container
+        run: |
+          docker run -d --name pw --health-interval=2s --health-start-period=1s pricewatch:test
+          for i in $(seq 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' pw)" = healthy ] && exit 0
+            sleep 2
+          done
+          docker logs pw
+          exit 1
 
       - uses: docker/login-action@v3
         with:
