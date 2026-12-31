@@ -1841,7 +1841,6 @@ class QuietServerTest(unittest.TestCase):
     def test_disconnects_are_not_printed(self):
         import contextlib
         import io as _io
-        import sys as _sys
 
         from pricewatch.web import QuietServer
 
