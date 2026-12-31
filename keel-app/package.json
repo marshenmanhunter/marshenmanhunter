@@ -8,6 +8,7 @@
     "build:web": "node tools/build-web.js",
     "dist:mac": "electron-builder --mac --publish never",
     "dist:win": "electron-builder --win --publish never",
+    "test": "node --test test/keel.test.js test/simplefin.test.js",
     "serve": "node tools/serve.js",
     "ios:add": "cap add ios",
     "ios:sync": "cap sync ios",

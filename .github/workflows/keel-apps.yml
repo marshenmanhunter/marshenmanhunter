@@ -13,7 +13,22 @@ on:
       - '.github/workflows/keel-apps.yml'
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: keel-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+      # web/ is committed, and the web and iPhone versions are served from it. It must match src/.
+      - run: npm run build:web && git diff --exit-code web/
+
   build:
+    needs: test
     strategy:
       fail-fast: false
       matrix:

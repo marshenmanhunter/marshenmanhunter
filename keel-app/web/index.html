@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' capacitor:; script-src 'self' capacitor: 'sha256-duTbN3broMPw1WqaztoNx2mgIvSRMXd0uCAERnsdRos=' 'sha256-SFPs6UnEDBKeeb0FShOchhdYq3yh3YWgu6D14dpRmjQ='; style-src 'self' capacitor: 'unsafe-inline'; img-src 'self' capacitor: data:; connect-src 'self' capacitor: https://*.simplefin.org; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Keel Budget</title>
 <meta name="theme-color" content="#1E5A44">
@@ -608,7 +609,7 @@ const pooled = () => !!(IX && IX.pool);
 /* ---------- storage ---------- */
 const LS_KEY = 'keel-budget-v1';
 const Store = {
-  kind: null, db: null, base: null, dirty: new Set(), inflight: new Set(), retried: new Set(), timer: null, downloads: null,
+  kind: null, db: null, base: null, dirty: new Set(), inflight: new Set(), retried: new Set(), timer: null, failed: false, downloads: null,
   persist(docId) {
     if (S.readOnly) return;
     if (this.kind === 'db') { this.dirty.add(docId); this.flush(docId); }
@@ -651,10 +652,15 @@ const Store = {
   },
   saveLocalSoon() {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      try { localStorage.setItem(LS_KEY, JSON.stringify({ settings: S.settings, months: S.months })); }
-      catch (e) { this.kind = 'memory'; renderStatus(); toast('This browser blocked saving. Changes last until you close the tab.'); }
-    }, 250);
+    this.timer = setTimeout(() => this.saveLocal(), 250);
+  },
+  // A failed write leaves the last good save in place. Keep trying on every change, and keep a warning up until one works.
+  saveLocal() {
+    clearTimeout(this.timer); this.timer = null;
+    const was = this.failed;
+    try { localStorage.setItem(LS_KEY, JSON.stringify({ settings: S.settings, months: S.months })); this.failed = false; }
+    catch (e) { this.failed = true; }
+    if (was !== this.failed) { renderStatus(); render(); }
   }
 };
 function pending(docId) { return Store.dirty.has(docId) || Store.inflight.has(docId); }
@@ -714,7 +720,7 @@ async function boot() {
 }
 function renderStatus() {
   const el = document.getElementById('save-status');
-  const m = { db: ['', 'Saved privately to your Claude account. Only you can see it.'], local: ['local', (window.keelNative ? 'Saved on this computer.' : (window.Capacitor ? 'Saved on this device.' : 'Saved in this browser.')) + ' Export a backup from Categories now and then.'], memory: ['none', 'Not saved. Changes clear when you close this tab.'] }[Store.kind] || ['', 'Connecting…'];
+  const m = { db: ['', 'Saved privately to your Claude account. Only you can see it.'], local: ['local', (window.keelNative ? 'Saved on this computer.' : (window.Capacitor ? 'Saved on this device.' : 'Saved in this browser.')) + ' Export a backup from Categories now and then.'], memory: ['none', 'Not saved. Changes clear when you close this tab.'], failed: ['none', 'Not saving. Your latest changes are at risk.'] }[Store.failed ? 'failed' : Store.kind] || ['', 'Connecting…'];
   el.innerHTML = `<span class="dot ${m[0]}"></span><span>${m[1]}</span>`;
 }
 function applyHide() {
@@ -733,8 +739,17 @@ const inClaude = () => !!(window.claude && typeof window.claude.use === 'functio
 function sfinDecodeToken(token) {
   const clean = String(token || '').replace(/\s+/g, ''); let url;
   try { url = atob(clean); } catch (e) { return null; }
-  return /^https:\/\/\S+$/.test(url) ? url : null;
+  return sfinHostOk(url) ? url : null;
 }
+// Same rules as electron/simplefin.js. Setup tokens point at bridge.simplefin.org or beta-bridge.simplefin.org.
+function sfinHostOk(url) { try { const u = new URL(url); return u.protocol === 'https:' && /(^|\.)simplefin\.org$/.test(u.hostname); } catch (e) { return false; } }
+// Reads the whole answer or gives up after ms, so a dead connection cannot leave Sync stuck.
+async function sfinFetch(url, opts, ms) {
+  const c = new AbortController(), timer = setTimeout(() => c.abort(), ms);
+  try { const res = await fetch(url, { ...opts, signal: c.signal }); return { status: res.status, ok: res.ok, text: await res.text() }; }
+  finally { clearTimeout(timer); }
+}
+const sfinNetError = e => e && e.name === 'AbortError' ? 'SimpleFIN took too long to answer. Try again in a few minutes.' : 'Could not reach SimpleFIN. Check your internet connection.';
 function sfinSplitAccess(access) {
   const u = new URL(access);
   if (u.protocol !== 'https:' || !u.username) throw new Error('bad access url');
@@ -745,21 +760,21 @@ function sfinSplitAccess(access) {
 async function sfinClaim(token, save) {
   const url = sfinDecodeToken(token);
   if (!url) return { ok: false, message: 'That does not look like a SimpleFIN setup token. Copy the whole token from SimpleFIN and paste it again.' };
-  let res; try { res = await fetch(url, { method: 'POST' }); } catch (e) { return { ok: false, message: 'Could not reach SimpleFIN. Check your internet connection.' }; }
+  let res; try { res = await sfinFetch(url, { method: 'POST' }, 30000); } catch (e) { return { ok: false, message: sfinNetError(e) }; }
   if (res.status === 403) return { ok: false, status: 403, message: 'SimpleFIN refused this token. It was already used or is wrong. If you did not use it yourself, someone else may have: turn it off at SimpleFIN and create a new one.' };
   if (!res.ok) return { ok: false, status: res.status, message: 'SimpleFIN returned an error (' + res.status + '). Try again in a few minutes.' };
-  const access = (await res.text()).trim();
+  const access = res.text.trim();
   try { sfinSplitAccess(access); } catch (e) { return { ok: false, message: 'SimpleFIN sent back something unexpected. Create a new token and try again.' }; }
   save(access); return { ok: true };
 }
 async function sfinAccounts(access, p) {
   let parts; try { parts = sfinSplitAccess(access); } catch (e) { return { ok: false, message: 'The saved connection is damaged. Disconnect and connect again.' }; }
   const q = new URLSearchParams(); if (p.startDate) q.set('start-date', String(p.startDate)); if (p.balancesOnly) q.set('balances-only', '1'); q.set('pending', '1');
-  let res; try { res = await fetch(parts.base + '/accounts?' + q, { headers: { Authorization: parts.auth } }); } catch (e) { return { ok: false, message: 'Could not reach SimpleFIN. Check your internet connection.' }; }
+  let res; try { res = await sfinFetch(parts.base + '/accounts?' + q, { headers: { Authorization: parts.auth } }, 60000); } catch (e) { return { ok: false, message: sfinNetError(e) }; }
   if (res.status === 403) return { ok: false, status: 403, message: 'SimpleFIN no longer accepts this connection. Disconnect, then connect again with a new token.' };
   if (res.status === 402) return { ok: false, status: 402, message: 'Your SimpleFIN subscription needs payment. Renew it at SimpleFIN, then sync again.' };
   if (!res.ok) return { ok: false, status: res.status, message: 'SimpleFIN returned an error (' + res.status + '). Try again later.' };
-  try { return { ok: true, data: await res.json() }; } catch (e) { return { ok: false, message: 'SimpleFIN sent data Keel could not read.' }; }
+  try { return { ok: true, data: JSON.parse(res.text) }; } catch (e) { return { ok: false, message: 'SimpleFIN sent data Keel could not read.' }; }
 }
 const Bank = {
   busy: false, connected: false, lastData: null, lastStart: 0,
@@ -1363,6 +1378,7 @@ function updateStatusText() {
 }
 function sampleBanner() {
   let h = updateBanner();
+  if (Store.failed || Store.kind === 'memory') h = `<div class="banner warn" role="alert"><p><b>Keel cannot save your changes.</b> This device's storage is full or blocked. Anything since the last save is lost when you close Keel. Export a backup now, then free up space. Keel tries again after every change.</p><div class="acts"><button class="btn primary" data-act="export-json">Export a backup</button></div></div>` + h;
   if (S.readOnly) h += `<div class="banner warn"><p><b>View only.</b> Your access to this page does not allow changes, so edits will not save.</p></div>`;
   if (S.settings && S.settings.sample && can()) {
     const confirming = S.confirm === 'clear-sample';
@@ -1390,7 +1406,7 @@ VIEWS.overview = () => {
   const rwExplain = explain([['Cash and savings', money(rw.liquid)], ['Essential spending per month', money(rw.av.ess)], ['All spending per month', money(rw.av.total)], ['Months at essential level', rw.ess === null ? '–' : months1(rw.ess), true]],
     `Spending is your average over the last ${rw.av.n || 0} full months. Mark which categories are essential on the Categories page.`);
   const tiles = `<div class="tiles">
-    <div class="tile"><span class="tile-label">Net worth</span><div class="tile-row"><span class="tile-value">${money(nw, true)}</span>${sparkline(series.slice(-6).map(p => p.value))}</div><span class="tile-sub">${deltaHtml(round2(nw - nwPrev))} since ${mShort(prevYm)}</span></div>
+    <div class="tile"><span class="tile-label">Net worth</span><div class="tile-row"><span class="tile-value">${money(nw, true)}</span>${sparkline(series.slice(-6).map(p => p.value))}</div><span class="tile-sub">${deltaHtml(round2(nw - nwPrev))} since ${mShort(prevYm)}${series.length > 2 ? `. Line shows ${Math.min(6, series.length)} months` : ''}</span></div>
     <div class="tile"><span class="tile-label">Safe to spend</span><span class="tile-value"${sts.value < 0 ? ' style="color:var(--neg)"' : ''}>${money(sts.value, true)}</span><span class="tile-sub">${pooled() ? 'From all your cash accounts, until ' : 'Until '}${dShort(sts.until)}, after bills, cards and goals</span>${stsExplain}</div>
     <div class="tile"><span class="tile-label">Spent in ${mName(CUR)}</span><span class="tile-value">${money(st.expense, true)}</span><span class="tile-sub">${budTotal > 0 ? `of ${money(budTotal, true)} ${paceChip}` : 'No budget set'}</span></div>
     <div class="tile"><span class="tile-label">Emergency runway</span><span class="tile-value">${rw.ess === null ? '–' : months1(rw.ess) + ' months'}</span><span class="tile-sub">${rw.all === null ? 'Needs a month of spending history' : months1(rw.all) + ' months at your current spending'}</span>${rwExplain}</div>
@@ -1882,12 +1898,22 @@ function parseCSV(text) {
   row.push(f); if (row.some(x => x.trim())) rows.push(row);
   return rows;
 }
-function parseAnyDate(s) {
+const NUM_DATE = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})(?!\d)/;
+function parseAnyDate(s, dayFirst) {
   s = String(s || '').trim(); let m;
-  if ((m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/))) return `${m[1]}-${pad(m[2])}-${pad(m[3])}`;
-  if ((m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/))) { let y = +m[3]; if (y < 100) y += 2000; return `${y}-${pad(m[1])}-${pad(m[2])}`; }
+  const ymd = (y, mo, d) => mo >= 1 && mo <= 12 && d >= 1 && d <= daysIn(y + '-' + pad(mo)) ? `${y}-${pad(mo)}-${pad(d)}` : null;
+  if ((m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/))) return ymd(m[1], +m[2], +m[3]);
+  if ((m = s.match(NUM_DATE))) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; return dayFirst ? ymd(y, +m[2], +m[1]) : ymd(y, +m[1], +m[2]); }
   const t = Date.parse(s); return isNaN(t) ? null : fmtD(new Date(t));
 }
+// One file uses one date order, so decide it from the whole column. Fixing single rows would turn 13/02 into
+// Feb 13 and leave 05/02 from the same file as May 2. Null means every date fits both orders.
+function guessDayFirst(values) {
+  let day = 0, month = 0;
+  for (const v of values) { const m = String(v || '').trim().match(NUM_DATE); if (!m) continue; if (+m[1] > 12) day++; else if (+m[2] > 12) month++; }
+  return day === month ? null : day > month;
+}
+function setDateOrder(d) { const col = d.rows.map(r => r[d.map.date]); d.dayFirst = !!guessDayFirst(col); d.numDates = col.some(v => NUM_DATE.test(String(v || '').trim())); }
 function guessMap(h) {
   const L = h.map(x => x.toLowerCase().trim()), f = re => L.findIndex(x => re.test(x));
   const amount = L.findIndex(x => /amount|amt|value/.test(x) && !/debit|credit/.test(x));
@@ -1896,7 +1922,7 @@ function guessMap(h) {
 function importRows() {
   const d = S.modal.data, mp = d.map, out = [];
   for (const r of d.rows) {
-    const date = parseAnyDate(r[mp.date]); const merchant = String(r[mp.desc] || '').trim();
+    const date = parseAnyDate(r[mp.date], d.dayFirst); const merchant = String(r[mp.desc] || '').trim().replace(/^'(?=[=+@-])/, '');
     let amt = null;
     if (mp.amount >= 0) { amt = parseMoney(r[mp.amount]); if (amt !== null && d.flip) amt = -amt; }
     else { const de = parseMoney(r[mp.debit]), cr = parseMoney(r[mp.credit]); if (de !== null || cr !== null) amt = (cr ? Math.abs(cr) : 0) - (de ? Math.abs(de) : 0); }
@@ -1920,13 +1946,15 @@ function importBody() {
     <div class="f2"><label class="field"><span>Date column</span><select class="input" data-change="import-map" data-k="date">${opt(mp.date)}</select></label><label class="field"><span>Description column</span><select class="input" data-change="import-map" data-k="desc">${opt(mp.desc)}</select></label>
     <label class="field"><span>Amount column</span><select class="input" data-change="import-map" data-k="amount">${opt(mp.amount, 'Separate debit and credit columns')}</select></label>
     ${mp.amount >= 0 ? `<label class="field"><span>Spending in this file is</span><select class="input" data-change="import-flip"><option value="0"${d.flip ? '' : ' selected'}>Negative numbers</option><option value="1"${d.flip ? ' selected' : ''}>Positive numbers</option></select></label>` : `<label class="field"><span>Debit column</span><select class="input" data-change="import-map" data-k="debit">${opt(mp.debit, 'None')}</select></label><label class="field"><span>Credit column</span><select class="input" data-change="import-map" data-k="credit">${opt(mp.credit, 'None')}</select></label>`}
+    ${d.numDates ? `<label class="field"><span>Dates in this file are</span><select class="input" data-change="import-order"><option value="0"${d.dayFirst ? '' : ' selected'}>Month first (12/31)</option><option value="1"${d.dayFirst ? ' selected' : ''}>Day first (31/12)</option></select></label>` : ''}
     <label class="field"><span>Category column</span><select class="input" data-change="import-map" data-k="cat">${opt(mp.cat, 'None')}</select></label><label class="field"><span>Into account</span><select class="input" data-change="import-acct">${acctOptions(d.accountId, true)}</select></label></div>
     <div class="table-wrap"><table class="preview"><thead><tr><th>Date</th><th class="l">Description</th><th class="l">Category</th><th>Amount</th></tr></thead><tbody>${parsed.slice(0, 6).map(t => `<tr><td>${t.date}</td><td class="l" style="max-width:260px;overflow:hidden;text-overflow:ellipsis">${esc(t.merchant)}</td><td class="l">${esc(catName(t.categoryId))}</td><td class="${t.amount > 0 ? 'amt pos' : ''}">${t.amount > 0 ? signed(t.amount) : money(t.amount)}</td></tr>`).join('') || '<tr><td colspan="4">No rows match these columns yet.</td></tr>'}</tbody></table></div>
     <p style="font-size:13px;color:var(--ink-2)"><b>${fresh.length}</b> new transactions ready${parsed.length - fresh.length ? `, ${parsed.length - fresh.length} duplicates skipped` : ''}${d.rows.length - parsed.length ? `, ${d.rows.length - parsed.length} rows could not be read` : ''}. Imports do not change account balances, so update the balance on the Accounts page afterward.</p>`;
 }
 
 /* ---------- export ---------- */
-function csvCell(v) { const s = String(v ?? ''); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+// Spreadsheets run text that starts with = + - @ as a formula. Put a ' in front of it, but leave real numbers alone.
+function csvCell(v) { let s = String(v ?? ''); if (/^[=+@\t\r-]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = "'" + s; return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
 const toCSV = rows => rows.map(r => r.map(csvCell).join(',')).join('\n');
 async function offerFile(filename, text, title) {
   if (Store.downloads) {
@@ -1977,7 +2005,7 @@ document.addEventListener('click', async e => {
       if (act === 'reset-all') {
         S.settings = null; S.phase = 'empty'; reindex();
         if (Store.kind === 'db') { yms.forEach(ym => Store.persist('m-' + ym)); Store.persist('settings'); }
-        else { clearTimeout(Store.timer); try { localStorage.removeItem(LS_KEY); } catch (er) {} }
+        else { clearTimeout(Store.timer); Store.timer = null; Store.failed = false; renderStatus(); try { localStorage.removeItem(LS_KEY); } catch (er) {} }
         location.hash = '#overview'; render(); toast('All data deleted.'); break;
       }
       S.settings = defaultSettings(); reindex(); yms.forEach(ym => Store.persist('m-' + ym)); Store.persist('settings'); location.hash = '#accounts'; render(); toast('Sample data cleared. Add your first account to begin.'); break;
@@ -2151,12 +2179,13 @@ document.addEventListener('change', e => {
       const headers = rows[0].map(h => h.trim());
       Object.assign(S.modal.data, { fileName: file.name, headers, rows: rows.slice(1), map: guessMap(headers), flip: false });
       const mp = S.modal.data.map; if (mp.date < 0) mp.date = 0; if (mp.desc < 0) mp.desc = Math.min(1, headers.length - 1); if (mp.amount < 0 && mp.debit < 0 && mp.credit < 0) mp.amount = headers.length - 1;
-      renderModal();
+      setDateOrder(S.modal.data); renderModal();
     };
     fr.onerror = () => modalError('Could not read that file. Try exporting it again.');
     fr.readAsText(file); return;
   }
-  if (k === 'import-map') { S.modal.data.map[el.dataset.k] = +el.value; renderModal(); return; }
+  if (k === 'import-map') { S.modal.data.map[el.dataset.k] = +el.value; if (el.dataset.k === 'date') setDateOrder(S.modal.data); renderModal(); return; }
+  if (k === 'import-order') { S.modal.data.dayFirst = el.value === '1'; renderModal(); return; }
   if (k === 'import-flip') { S.modal.data.flip = el.value === '1'; renderModal(); return; }
   if (k === 'import-acct') { S.modal.data.accountId = el.value; renderModal(); return; }
 });
@@ -2294,6 +2323,8 @@ document.addEventListener('submit', e => {
   }
 });
 
+// Closing right after an edit must not lose it: write out a save that is still waiting.
+window.addEventListener('pagehide', () => { if (Store.timer) Store.saveLocal(); });
 boot();
 setInterval(maybeAutoSync, 30 * 60 * 1000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') maybeAutoSync(); });
