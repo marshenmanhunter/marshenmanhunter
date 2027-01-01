@@ -602,6 +602,23 @@ How it works:
 - Cost: about 1 search per model per scan, plus the cheap-end checks, plus 1 call a day for the breakdown. 5 models every 30 minutes cost about 600 to 1,400 calls a day, depending on how many listings each model has and whether your key can check stock in batches.
 - Works in any category, since nothing in it knows about GPUs. A watch with Track models off scans exactly as before.
 
+### Models by title words
+
+eBay's item details depend on sellers filling them in, and for newer products most don't. On ebay.com in January 2027, a "gaming gpu" search had 1,652 of about 2,800 listings with no "Chipset/GPU Model", and no RTX 40 or 50 series value existed at all. The panel warns when more than half the listings have no value for the picked detail.
+
+For those, set **Models by** to **Words in the title**:
+
+1. Add a row per model: a name, and the words its title must have, comma separated (`4080, super`). Leave the words blank to use the name's words.
+2. Press **Count listings** (1 API call per model) to see each model's listings and the daily cost.
+3. Set the category ID under Advanced (27386 for graphics cards on ebay.com). Each model searches only its own words, so without a category "4080" also finds laptops and water blocks.
+
+How it differs from item details:
+
+- Each model runs its own search for its words, with the watch's prices, conditions, category and exclude words. The watch's own search words are not used.
+- A listing found by two models goes to the one whose words include the other's: "4080, super" keeps a 4080 Super listing, and "4080" drops it with "belongs to model 'RTX 4080 Super'". Two unrelated models ("4080" and "5080" on a water block that fits both) both filter it out.
+- No daily breakdown call and no "New model found" notices. Add new models yourself.
+- Titles are less exact than item details. Add words to the watch's exclude list for listings you don't want, like "laptop".
+
 ## Tuning
 
 - **No alerts ever:** check for "learning" or "only N were fetched" warnings in `run` output. Narrow the query, add `min_price`/`max_price`, or set a category ID. Test search says which.

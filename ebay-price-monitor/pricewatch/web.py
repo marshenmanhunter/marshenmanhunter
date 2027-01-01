@@ -275,7 +275,7 @@ class App:
                                        (last["id"],)).fetchone()["n"] if last else 0
             series = daily_medians([(r["ts"], r["median"]) for r in runs if not r["error"]])
             out.append({
-                "key": sub.key, "name": m["name"], "values": m["values"],
+                "key": sub.key, "name": m["name"], "values": m.get("values") or [], "words": m.get("words"),
                 "median": last["median"] if last else None, "lowest": last["min"] if last else None,
                 "listings": last["sample_size"] if last else 0, "deals": deals,
                 "learning": bool(last["learning"]) if last and last["learning"] is not None else False,
@@ -440,6 +440,8 @@ class App:
             form = None
         outliers.sort(key=lambda r: -(r.get("pct_below") or 0))
         cheapest.sort(key=lambda r: r.get("last_total") or 0)
+        if models.by_title(item):
+            discovery = None  # a breakdown left from item-detail models says nothing about title words
         cl = (discovery or {}).get("checklist") or {}
         return {
             "key": item.key, "name": item.name, "watched": True, "enabled": item.enabled,
@@ -453,7 +455,7 @@ class App:
             "outliers": outliers, "cheapest": cheapest[:25], "sold": sold, "excluded": excluded,
             "drops": sorted(drops, key=lambda r: (r["last_total"] - r["first_total"]) / r["first_total"])[:15],
             "events": events, "alerts": alerts, "currency": cfg.currency,
-            "models": model_rows, "model_aspect": item.model_aspect,
+            "models": model_rows, "model_aspect": item.model_aspect, "model_by": item.model_by,
             "models_left_out": cl.get("left_out"),
             "new_models": (discovery or {}).get("new_models") or [],
             "discovery_error": (discovery or {}).get("error"),
@@ -817,6 +819,28 @@ class App:
         out["calls"] = client.calls
         return out
 
+    def models_count(self, body: dict) -> dict:
+        """Listings per title-word model: one 1-listing search each, with the watch's filters."""
+        cfg = self.cfg()
+        if not (cfg.client_id and cfg.client_secret):
+            raise ApiError(400, "Add your eBay keys in Settings first.")
+        item = self._form_item(cfg, body)
+        client = EbayClient(cfg)
+        try:
+            rows = self._title_counts(item, client)
+        except EbayAuthError:
+            raise ApiError(400, "eBay rejected your keys. Check them in Settings.") from None
+        except (EbayError, OSError) as exc:
+            raise ApiError(502, f"eBay search failed: {exc}") from None
+        finally:
+            self.svc.add_calls(client.calls)
+        return {"models": rows, "calls": client.calls}
+
+    @staticmethod
+    def _title_counts(item, client) -> list[dict]:
+        return [{"name": m["name"], "words": m["words"], "listings": client.count(sub)}
+                for sub, m in zip(models.sub_items(item), item.models)]
+
     def models_estimate(self, body: dict) -> dict:
         """Calls a day as you tick models, from the counts the breakdown already returned. No eBay call."""
         cfg = self.cfg()
@@ -838,12 +862,14 @@ class App:
     def _model_estimate(self, store, item, checklist: dict, batch: bool) -> tuple[list[dict], int]:
         """Calls a day with these models ticked, from eBay's listing counts per value."""
         counts = {v["value"]: v["count"] for v in checklist.get("values") or []}
-        rows, total = [], 1.0  # the daily breakdown
+        title = models.by_title(item)  # counts by model name, from /api/models/count
+        rows, total = [], 0.0 if models.by_title(item) else 1.0  # the daily breakdown, by item detail only
         for sub, m in zip(models.sub_items(item), item.models):
-            n = sum(counts.get(v, 0) for v in m["values"])
+            n = counts.get(m["name"], 0) if title else sum(counts.get(v, 0) for v in m["values"])
             pages = max(1, math.ceil(n / 200))
             calls = self._calls_per_day(sub, pages, pages <= sub.max_pages, 0, batch)
-            rows.append({"name": m["name"], "values": m["values"], "listings": n, "calls_per_day": calls})
+            rows.append({"name": m["name"], "values": m.get("values") or [], "words": m.get("words"),
+                         "listings": n, "calls_per_day": calls})
             total += calls
         return rows, round(total)
 
@@ -902,7 +928,23 @@ class App:
             return d
 
         out_models: dict[str, Any] = {}
-        if item.track_models:  # the checklist and the cost with models ticked, before saving
+        if models.tracking(item) and models.by_title(item):  # listings per model and the cost, before saving
+            store = self.store(cfg)
+            before = client.calls
+            try:
+                counted = self._title_counts(item, client)
+                rows, per_day = self._model_estimate(
+                    store, item, {"values": [{"value": r["name"], "count": r["listings"]} for r in counted]}, client.stock_batch)
+                others = sum(self._watch_calls_per_day(store, i) for i in cfg.items if i.enabled and i.key != item.key)
+                out_models.update(models=rows, calls_per_day=per_day, calls_all_watches=round(others + per_day),
+                                  budget_warning=others + per_day > BUDGET_WARN, budget_limit=BUDGET_WARN,
+                                  call_limit=DAILY_CALL_LIMIT)
+            except (EbayError, OSError) as exc:
+                out_models["checklist_error"] = f"eBay search failed while counting models: {exc}"
+            finally:
+                store.close()
+                self.svc.add_calls(client.calls - before)
+        elif item.track_models and not models.by_title(item):  # the checklist and the cost with models ticked
             store = self.store(cfg)
             before = client.calls
             try:
@@ -1257,6 +1299,10 @@ class Handler(BaseHTTPRequestHandler):
     @route("POST", r"/api/models/discover")
     def r_models_discover(self, q):
         self._json(200, self.app.models_discover(self._body()))
+
+    @route("POST", r"/api/models/count")
+    def r_models_count(self, q):
+        self._json(200, self.app.models_count(self._body()))
 
     @route("POST", r"/api/models/estimate")
     def r_models_estimate(self, q):

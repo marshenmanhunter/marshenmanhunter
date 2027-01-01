@@ -143,6 +143,18 @@ class EbayClient:
 
         return self._get(self.search_url, params, f"search for '{item.query}'")
 
+    def count(self, item: ItemConfig) -> int:
+        """How many listings match this item's search and filters. 1 small API call."""
+        params: dict[str, Any] = {"q": item.query, "limit": 1}
+        flt = self.filter_string(item)
+        if flt:
+            params["filter"] = flt
+        if item.category_id:
+            params["category_ids"] = str(item.category_id)
+        if item.aspect_filter:
+            params["aspect_filter"] = item.aspect_filter
+        return int(self._get(self.search_url, params, f"count for '{item.query}'").get("total") or 0)
+
     def discover(self, item: ItemConfig, category_id: str | None = None) -> dict[str, Any]:
         """eBay's breakdown of a search by item detail: refinement.dominantCategoryId and
         refinement.aspectDistributions (each value with its listing count). 1 API call."""

@@ -107,7 +107,10 @@ class ItemConfig:
     track_models: bool = False
     model_aspect: str | None = None  # e.g. "Chipset/GPU Model"
     model_category_id: str | None = None  # the category the aspect belongs to (aspect_filter needs it)
-    models: list[dict] = field(default_factory=list)  # [{"name": "RTX 4080 Super", "values": [...]}]
+    # "detail": models are values of an eBay item detail, {"name", "values"}.
+    # "title": models are title words, {"name", "words"}, for categories where sellers leave details empty.
+    model_by: str = "detail"
+    models: list[dict] = field(default_factory=list)
     # Set only on the per-model copies the scanner builds. Never saved.
     model_of: str | None = None  # the watch's name
     model_name: str | None = None
@@ -153,15 +156,19 @@ class ItemConfig:
             raise ValueError(f"{self.name}: max_pages must be at least 1")
         if self.scan_every_minutes is not None and self.scan_every_minutes < 1:
             raise ValueError(f"{self.name}: scan_every_minutes must be at least 1")
+        if self.model_by not in ("detail", "title"):
+            raise ValueError(f"{self.name}: models are split by 'detail' or 'title', not {self.model_by!r}")
         if self.track_models and self.models:
-            if not self.model_aspect or not self.model_category_id:
+            by_title = self.model_by == "title"
+            if not by_title and (not self.model_aspect or not self.model_category_id):
                 raise ValueError(f"{self.name}: tracked models need the item detail and category they come from")
             names = set()
             for m in self.models:
                 name = str((m or {}).get("name") or "").strip()
-                values = [str(v) for v in (m or {}).get("values") or [] if str(v).strip()]
+                values = [str(v) for v in (m or {}).get("words" if by_title else "values") or [] if str(v).strip()]
                 if not name or not values:
-                    raise ValueError(f"{self.name}: every tracked model needs a name and at least one value")
+                    raise ValueError(f"{self.name}: every tracked model needs a name and at least one "
+                                     f"{'title word' if by_title else 'value'}")
                 if not slugify(name) or slugify(name) in names:
                     raise ValueError(f"{self.name}: model names must be different from each other: '{name}'")
                 names.add(slugify(name))
@@ -203,9 +210,21 @@ def build_item(defaults: dict[str, Any], raw: dict[str, Any]) -> ItemConfig:
         else:
             merged[k] = str(merged[k])
     if merged.get("models"):
-        merged["models"] = [{"name": " ".join(str(m.get("name") or "").split()),
-                             "values": [str(v) for v in m.get("values") or [] if str(v).strip()]}
-                            for m in merged["models"] if isinstance(m, dict)]
+        title = merged.get("model_by") == "title"
+        out = []
+        for m in merged["models"]:
+            if not isinstance(m, dict):
+                continue
+            name = " ".join(str(m.get("name") or "").split())
+            if title:  # lowercase words, from a list or a comma-separated string; the name's words by default
+                raw_words = m.get("words") or []
+                if isinstance(raw_words, str):
+                    raw_words = raw_words.split(",")
+                words = [" ".join(str(w).lower().split()) for w in raw_words if str(w).strip()]
+                out.append({"name": name, "words": words or name.lower().split()})
+            else:
+                out.append({"name": name, "values": [str(v) for v in m.get("values") or [] if str(v).strip()]})
+        merged["models"] = out
     item = ItemConfig(**merged)
     item.validate()
     return item

@@ -511,7 +511,8 @@ function modelTable(d) {
     h("thead", {}, h("tr", {}, ["Model", "Median", "Lowest", "Listings", "Deals now"].map((c, i) => h("th", { class: i ? "r" : "" }, c)))),
     h("tbody", {}, d.models.map((m, i) => h("tr", {},
       h("td", { class: "name" }, h("span", { class: "swatch " + st[i].cls }), m.name,
-        m.values.length > 1 || m.values[0] !== m.name ? h("div", { class: "small muted plain" }, m.values.join(" + ")) : null,
+        m.words ? h("div", { class: "small muted plain" }, "title has: " + m.words.join(", "))
+          : m.values.length > 1 || m.values[0] !== m.name ? h("div", { class: "small muted plain" }, m.values.join(" + ")) : null,
         m.error ? h("div", {}, h("span", { class: "badge bad", title: m.error }, "Last scan failed")) : null,
         !m.error && m.learning ? h("div", {}, h("span", { class: "badge warn" }, "Learning")) : null,
         (m.warnings || []).map((w) => h("div", { class: "small warn-text plain" }, w))),
@@ -733,7 +734,7 @@ async function pageItem(app, key) {
         (d.enabled ? ". Scans every " + (d.every || d.default_every) + " min" + (d.every ? " (own schedule)" : "") + (d.next_scan_at ? ", next " + until(d.next_scan_at) : "") : ""))), actions),
     warnings.length ? h("div", { class: "stack mb16" }, warnings) : null,
     tiles, chartCard, tracked ? h("div", { class: "card" },
-      h("h2", {}, "Models by " + (d.model_aspect || "item detail")),
+      h("h2", {}, "Models by " + (d.model_by === "title" ? "title words" : d.model_aspect || "item detail")),
       h("p", { class: "muted small" }, "Each model is judged only against its own listings: own median, own deals, own sold tracking."),
       modelTable(d),
       d.models_left_out != null ? h("p", { class: "small muted mt8" }, d.models_left_out.toLocaleString() +
@@ -879,6 +880,7 @@ async function pageForm(app, key) {
     }, mp.values());
   }
   const mp = modelPanel(form, () => values());
+  f.category_id.addEventListener("change", () => mp.redraw());
 
   const preview = h("div", { class: "card preview" }, h("h2", {}, "Test search"),
     h("p", { class: "muted small" }, "Runs your search on eBay without saving, so you can check what it catches before you commit. Costs 1 to 4 API calls."));
@@ -887,6 +889,7 @@ async function pageForm(app, key) {
       const r = await api("POST", "/api/test-search", { values: values() });
       renderPreview(preview, r);
       if (r.checklist) mp.apply(r.checklist);
+      if (r.models && r.models.length && !r.checklist) mp.counted(r.models);
     }
     catch (e) { toast(e.message, true); }
   }) }, "Test search");
@@ -951,7 +954,14 @@ function modelPanel(form, formValues) {
     rows: {}, // value -> { count, ticked, name }
     order: (form.models || []).map((m) => m.name), // saved order keeps each model's color
   };
-  (form.models || []).forEach((m) => m.values.forEach((v) => (st.rows[v] = { count: null, ticked: true, name: m.name })));
+  const byTitle = { on: form.model_by === "title" };
+  if (!byTitle.on) (form.models || []).forEach((m) => (m.values || []).forEach((v) => (st.rows[v] = { count: null, ticked: true, name: m.name })));
+  // title-word models: [{ name, words (text), count }]
+  const tm = byTitle.on ? (form.models || []).map((m) => ({ name: m.name, words: (m.words || []).join(", "), count: null })) : [];
+  function titleModels() {
+    return tm.filter((m) => m.name.trim()).map((m) => ({ name: m.name.trim(),
+      words: m.words.split(",").map((w) => w.trim().toLowerCase()).filter(Boolean) }));
+  }
   const on = h("input", { type: "checkbox", id: "f-track_models", checked: !!form.track_models });
   const body = h("div", { class: "track-body" });
   const estimate = h("div", { class: "small mt8" });
@@ -974,18 +984,24 @@ function modelPanel(form, formValues) {
   }
   function values() {
     if (!on.checked) return { track_models: false };
-    return { track_models: true, model_aspect: st.aspect, model_category_id: st.category, models: models() };
+    if (byTitle.on) return { track_models: true, model_by: "title", models: titleModels() };
+    return { track_models: true, model_by: "detail", model_aspect: st.aspect, model_category_id: st.category, models: models() };
   }
   function counts() {
     const c = {};
+    if (byTitle.on) { tm.forEach((m) => { if (m.count != null && m.name.trim()) c[m.name.trim()] = m.count; }); return c; }
     Object.entries(st.rows).forEach(([v, r]) => { if (r.count != null) c[v] = r.count; });
     return c;
   }
   let timer = null;
   function refreshEstimate() {
     clearTimeout(timer);
-    const ms = models();
-    if (!on.checked || !ms.length || !st.found) { estimate.replaceChildren(ms.length && !st.found ? h("span", { class: "muted" }, "Find models on eBay to see the daily cost.") : ""); return; }
+    const ms = byTitle.on ? titleModels() : models();
+    const ready = byTitle.on ? ms.length && tm.every((m) => !m.name.trim() || m.count != null) : st.found;
+    if (!on.checked || !ms.length || !ready) {
+      estimate.replaceChildren(ms.length && !ready ? h("span", { class: "muted" }, byTitle.on ? "Count listings to see the daily cost." : "Find models on eBay to see the daily cost.") : "");
+      return;
+    }
     timer = setTimeout(async () => {
       try {
         const r = await api("POST", "/api/models/estimate", { values: Object.assign(formValues(), values()), counts: counts() });
@@ -1012,10 +1028,48 @@ function modelPanel(form, formValues) {
     draw();
   }
 
+  const modeSel = h("select", { id: "f-model_by", onchange: () => { byTitle.on = modeSel.value === "title"; draw(); refreshEstimate(); } },
+    h("option", { value: "detail", selected: !byTitle.on }, "eBay item detail (like Chipset/GPU Model)"),
+    h("option", { value: "title", selected: byTitle.on }, "Words in the title (like 4080 super)"));
+  const modeField = h("div", { class: "field" }, h("label", { for: "f-model_by" }, "Models by"), modeSel,
+    h("div", { class: "hint" }, "Item details are exact but depend on sellers filling them in. Title words work on any listing. Use them when most listings have no value for the item detail."));
+  const countBtn = h("button", { type: "button" }, "Count listings");
+
+  function drawTitle() {
+    if (!tm.length) tm.push({ name: "", words: "", count: null });
+    const rows = tm.map((m, i) => {
+      const name = h("input", { type: "text", value: m.name, placeholder: "RTX 4080 Super", "aria-label": "Model name " + (i + 1) });
+      const words = h("input", { type: "text", value: m.words, placeholder: "blank: same as name", "aria-label": "Title words for model " + (i + 1) });
+      const del = h("button", { type: "button", class: "small", "aria-label": "Remove model " + (i + 1), onclick: () => { tm.splice(i, 1); draw(); refreshEstimate(); } }, "Remove");
+      name.addEventListener("input", () => { m.name = name.value; m.count = null; cnt.textContent = "\u2013"; summary(); refreshEstimate(); });
+      words.addEventListener("input", () => { m.words = words.value; m.count = null; cnt.textContent = "\u2013"; refreshEstimate(); });
+      const cnt = h("td", { class: "r num" }, m.count != null ? m.count.toLocaleString() : "\u2013");
+      return h("tr", {}, h("td", {}, name), h("td", {}, words), cnt, h("td", {}, del));
+    });
+    const add = h("button", { type: "button", onclick: () => { tm.push({ name: "", words: "", count: null }); draw(); } }, "Add model");
+    return [
+      h("div", { class: "table-wrap mt8" }, h("table", { class: "model-list" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Model name"), h("th", {}, "Title must have (comma separated)"), h("th", { class: "r" }, "Listings"), h("th", {}, ""))),
+        h("tbody", {}, rows))),
+      h("div", { class: "actions mt8" }, add, countBtn,
+        h("span", { class: "small muted" }, "1 API call per model. Each model runs its own search for its words, with this watch's prices, conditions, category and excluded words.")),
+      h("div", { class: "hint" }, "Listings counts what eBay finds for the words. A listing found by two models goes to the one with more words, " +
+        "so \u201c4080\u201d counts the Supers too, and scans hand them to \u201c4080, super\u201d."),
+      formValues().category_id ? null : h("div", { class: "box warn small mt8" }, "No category ID set. Each model searches only its words, so \u201c4080\u201d also finds laptops, " +
+        "coolers and water blocks. Set the category ID under Advanced (Test search suggests one). For graphics cards on ebay.com it is 27386."),
+    ];
+  }
+
   function draw() {
     if (!on.checked) { render(body); return; }
-    const kids = [];
-    kids.push(h("div", { class: "actions" }, findBtn,
+    const kids = [modeField];
+    if (byTitle.on) {
+      kids.push(...drawTitle(), summaryEl, estimate);
+      render(body, kids);
+      summary();
+      return;
+    }
+    kids.push(h("div", { class: "actions mt8" }, findBtn,
       h("span", { class: "small muted" }, "1 or 2 API calls. eBay counts listings per value of an item detail, like GPU chipset or printer model.")));
     if (st.found) {
       const list = st.byAspect[st.aspect] || [];
@@ -1028,6 +1082,10 @@ function modelPanel(form, formValues) {
       kids.push(h("div", { class: "field mt8" }, h("label", { for: "f-model_aspect" }, "Split by"), sel,
         h("div", { class: "hint" }, "Picked: the item detail that covers the most listings. " +
           (st.total != null ? Math.max(0, st.total - covered).toLocaleString() + " of " + st.total.toLocaleString() + " listings have no value for it (or say \u201cDoes not apply\u201d) and are not tracked." : ""))));
+      if (st.total && st.total - covered > st.total / 2) kids.push(h("div", { class: "box warn small" },
+        "Most listings (" + Math.max(0, st.total - covered).toLocaleString() + " of " + st.total.toLocaleString() + ") have no " + st.aspect +
+        ". Sellers often leave it empty for newer products, so models missing from this list are missing on eBay too. ",
+        h("button", { type: "button", class: "small", onclick: () => { byTitle.on = true; modeSel.value = "title"; draw(); refreshEstimate(); } }, "Use title words instead")));
       list.forEach((v) => { if (!st.rows[v.value]) st.rows[v.value] = { count: v.count, ticked: false, name: v.value }; });
     }
     const vals = (st.byAspect[st.aspect] || []).map((v) => v.value);
@@ -1062,9 +1120,9 @@ function modelPanel(form, formValues) {
   }
   const summaryEl = h("div", { class: "small mt8" });
   function summary() {
-    const ms = models();
+    const ms = byTitle.on ? titleModels() : models();
     summaryEl.replaceChildren(ms.length ? ms.length + (ms.length === 1 ? " model: " : " models: ") +
-      ms.map((m) => m.name + (m.values.length > 1 ? " (" + m.values.length + " values)" : "")).join(", ") +
+      ms.map((m) => m.name + (m.values && m.values.length > 1 ? " (" + m.values.length + " values)" : "")).join(", ") +
       ". Each gets its own median, deals and line on the chart." : on.checked ? "No model ticked yet. Until you tick one, this watch scans as one item." : "");
   }
 
@@ -1077,14 +1135,27 @@ function modelPanel(form, formValues) {
       refreshEstimate();
     } catch (e) { toast(e.message, true); }
   }));
+  function counted(rows) {
+    rows.forEach((r) => tm.forEach((m) => { if (m.name.trim() === r.name) m.count = r.listings; }));
+    draw(); refreshEstimate();
+  }
+  countBtn.addEventListener("click", () => busy(countBtn, "Counting...", async () => {
+    try {
+      const v = Object.assign(formValues(), values());
+      if (!v.models.length) { toast("Add a model name first.", true); return; }
+      counted((await api("POST", "/api/models/count", { values: v })).models);
+    } catch (e) { toast(e.message, true); }
+  }));
   on.addEventListener("change", () => { draw(); refreshEstimate(); });
   draw();
 
   const el = h("div", { class: "track-box" },
     h("div", { class: "track-head" }, h("label", { class: "inline", for: "f-track_models" }, on, "Track models"), h("span", { class: "tag" }, "Optional")),
-    h("div", { class: "hint" }, "Split this search into models by an eBay item detail, like GPU chipset or printer model. Each ticked model gets its own median, deal alerts and line on one chart. Works in any category."),
+    h("div", { class: "hint" }, "Split this search into models, by an eBay item detail or by words in the title. Each model gets its own median, deal alerts and line on one chart. Works in any category."),
     body);
-  return { el, values, apply: (cl) => { if (on.checked) { apply(cl); refreshEstimate(); } } };
+  return { el, values, apply: (cl) => { if (on.checked && !byTitle.on) { apply(cl); refreshEstimate(); } },
+    counted: (rows) => { if (on.checked && byTitle.on) counted(rows); },
+    redraw: () => { if (on.checked && byTitle.on) draw(); } };
 }
 
 function budgetLines(r) {

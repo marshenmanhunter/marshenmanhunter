@@ -19,11 +19,13 @@ from datetime import datetime, timedelta
 
 from .config import ItemConfig
 from .ebay import EbayError, SearchResult
+from .listing import _has_word
 from .monitor import ItemReport, run_item
 
 # Values that say "no real value" and never make a model
 IGNORED_VALUES = {"does not apply", "unbranded", "n/a", "na", "not applicable", "not specified", "unknown"}
 MULTI_MODEL = "matches more than one model"
+LOW_COVERAGE = 0.5  # an item detail that leaves out more than half the listings gets a warning
 NEW_MODEL_MIN = 5  # listings a new value needs before it is shown as "new model found"
 DISCOVERY_EVERY = timedelta(hours=24)
 DISCOVERY_RETRY = timedelta(hours=1)  # after a failed discovery
@@ -88,8 +90,11 @@ def checklist(d: dict, aspect: str | None = None) -> dict:
     covered = sum(v["count"] for v in values)
     splits = _splits(d["aspects"])
     names = {a["name"] for a in splits}
+    left_out = max(0, d["total"] - covered)
     return {"aspect": aspect, "aspects": splits, "values": values, "total": d["total"],
-            "left_out": max(0, d["total"] - covered), "category_id": d["category_id"],
+            "left_out": left_out, "category_id": d["category_id"],
+            # sellers left this detail empty on most listings: title words split them better
+            "low_coverage": d["total"] > 0 and left_out > d["total"] * LOW_COVERAGE,
             # every aspect's values, so switching aspect on the page needs no new eBay call
             "by_aspect": {a["name"]: _real(a["values"]) for a in d["aspects"] if a["name"] in names}}
 
@@ -159,13 +164,58 @@ def aspect_filter(category_id: str, aspect: str, values: list[str]) -> str:
     return f"categoryId:{category_id},{aspect}:{{{'|'.join(v.replace('|', chr(92) + '|') for v in values)}}}"
 
 
+def by_title(watch: ItemConfig) -> bool:
+    return watch.model_by == "title"
+
+
 def sub_items(watch: ItemConfig) -> list[ItemConfig]:
-    """One internal item per ticked model: the watch's search, price cap, condition and filters,
-    inside the model's category, narrowed to its values."""
-    return [replace(watch, name=f"{watch.name} / {m['name']}", model_of=watch.name, model_name=m["name"],
-                    category_id=watch.model_category_id, track_models=False, models=[],
-                    aspect_filter=aspect_filter(watch.model_category_id or "", watch.model_aspect or "", m["values"]))
-            for m in watch.models]
+    """One internal item per ticked model, with the watch's price cap, condition and filters.
+    By item detail: the watch's search inside the detail's category, narrowed to the model's values.
+    By title words: a search for the model's words in the watch's category, every word required."""
+    out = []
+    for m in watch.models:
+        common = dict(name=f"{watch.name} / {m['name']}", model_of=watch.name, model_name=m["name"],
+                      track_models=False, models=[])
+        if by_title(watch):
+            out.append(replace(watch, **common, query=" ".join(m["words"]),
+                               require_words=list(watch.require_words) + [w for w in m["words"] if w not in watch.require_words]))
+        else:
+            out.append(replace(watch, **common, category_id=watch.model_category_id,
+                               aspect_filter=aspect_filter(watch.model_category_id or "", watch.model_aspect or "", m["values"])))
+    return out
+
+
+def _owners(watch: ItemConfig, results: dict, subs: list[ItemConfig]) -> dict[str, dict[str, str]]:
+    """Listings more than one model's search returned: {sub key: {item_id: reason}}.
+    By title words the most specific model keeps it ("4080 super" over "4080"), when its title has
+    that model's words. Otherwise, and always by item detail, every model filters it out."""
+    found: dict[str, list[ItemConfig]] = {}
+    titles: dict[str, str] = {}
+    for sub in subs:
+        if sub.key not in results:
+            continue
+        r = results[sub.key][0]
+        for raw in r.main + r.extra:
+            iid = raw.get("itemId")
+            if iid and sub not in found.setdefault(iid, []):
+                found[iid].append(sub)
+                titles[iid] = str(raw.get("title") or "").lower()
+    words = {sub.key: set(m["words"]) for sub, m in zip(subs, watch.models)} if by_title(watch) else {}
+    out: dict[str, dict[str, str]] = {}
+    for iid, subs_in in found.items():
+        if len(subs_in) < 2:
+            continue
+        owner = None
+        if words:
+            fits = [s for s in subs_in if all(_has_word(titles[iid], w) for w in words[s.key])] or subs_in
+            top = [s for s in fits if all(words[o.key] <= words[s.key] for o in fits)]
+            if len(top) == 1:
+                owner = top[0]
+        for s in subs_in:
+            if s is owner:
+                continue
+            out.setdefault(s.key, {})[iid] = f"belongs to model '{owner.model_name}'" if owner else MULTI_MODEL
+    return out
 
 
 class _Prefetched:
@@ -183,16 +233,12 @@ class _Prefetched:
         return getattr(self._inner, name)
 
 
-def _ids(result: SearchResult) -> set[str]:
-    return {r.get("itemId") for r in result.main + result.extra if r.get("itemId")}
-
-
 def scan_watch(watch: ItemConfig, source, store, now: datetime, currency: str, marketplace: str = "") -> list[ModelScan]:
     """One scan of a watch with ticked models. A failed breakdown or model search never stops
     the rest: the breakdown keeps its last good result, and each model stands alone."""
     calls0 = getattr(source, "calls", 0)
     note = None
-    if hasattr(source, "discover") and discovery_due(store, watch, now):
+    if not by_title(watch) and hasattr(source, "discover") and discovery_due(store, watch, now):
         try:
             save_discovery(store, watch, discover(watch, source, watch.model_category_id), now)
         except Exception as exc:  # optional: the ticked models scan either way
@@ -211,11 +257,7 @@ def scan_watch(watch: ItemConfig, source, store, now: datetime, currency: str, m
             store.record_error(sub.key, now, str(exc), getattr(source, "calls", 0) - before)
             out[sub.key] = ModelScan(sub, None, str(exc))
 
-    seen_in: dict[str, int] = {}
-    for result, _ in results.values():
-        for iid in _ids(result):
-            seen_in[iid] = seen_in.get(iid, 0) + 1
-    multi = {iid: MULTI_MODEL for iid, n in seen_in.items() if n > 1}
+    forced = _owners(watch, results, subs)
 
     for sub in subs:
         if sub.key not in results:
@@ -225,7 +267,7 @@ def scan_watch(watch: ItemConfig, source, store, now: datetime, currency: str, m
         extra_calls = 0
         try:
             rep = run_item(sub, _Prefetched(source, result, calls), store, now, currency, marketplace,
-                           force_reasons={i: r for i, r in multi.items() if i in _ids(result)})
+                           force_reasons=forced.get(sub.key, {}))
         except (EbayError, OSError) as exc:
             store.record_error(sub.key, now, str(exc))
             out[sub.key] = ModelScan(sub, None, str(exc))

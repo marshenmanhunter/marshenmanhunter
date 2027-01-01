@@ -224,9 +224,11 @@ def save_item(store, defaults: dict | None, old_key: str | None, values: dict[st
             store.add_event(new_key, "rename", f"renamed from '{current[old_key].get('name')}' to '{new['name']}'", now)
         if old_key:
             # a renamed model (same values, new name) keeps its history
-            before = {tuple(sorted(m.get("values") or [])): m.get("name", "") for m in current[old_key].get("models") or []}
+            def ident(m):  # a model is its values (item detail) or its words (title)
+                return tuple(sorted(m.get("values") or m.get("words") or []))
+            before = {ident(m): m.get("name", "") for m in current[old_key].get("models") or []}
             for m in new.get("models") or []:
-                was = before.get(tuple(sorted(m.get("values") or [])))
+                was = before.get(ident(m))
                 if was and slugify(was) != slugify(m["name"]):
                     store.move_history(f"{new_key}--{slugify(was)}", f"{new_key}--{slugify(m['name'])}")
         if old_key is None:
