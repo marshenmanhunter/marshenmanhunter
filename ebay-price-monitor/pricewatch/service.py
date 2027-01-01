@@ -27,7 +27,9 @@ from pathlib import Path
 
 import yaml
 
-from . import models, notify
+from dataclasses import replace
+
+from . import budget, models, notify
 from .config import AppConfig, ConfigError, credential_problems, load_config
 from .ebay import AUTH_HELP, EbayAuthError, EbayClient, EbayError
 from .report import format_scan
@@ -222,6 +224,18 @@ class Service:
             print(f"notify error: {err}")
         return len(errors) < bool(cfg.ntfy_topic) + bool(cfg.discord_webhook)
 
+    def budget_plan(self, cfg, store) -> budget.Plan:
+        """Pages per scan for every search, so all enabled watches fit the daily call limit."""
+        entries = []
+        for item in cfg.items:
+            if not item.enabled:
+                continue
+            per_day = 86400 / self.item_interval(item)
+            subs = models.sub_items(item) if models.tracking(item) else [item]
+            for sub in subs:
+                entries.append(budget.entry(store, sub.key, sub.name, per_day))
+        return budget.plan(entries, DAILY_CALL_LIMIT)
+
     def add_calls(self, n: int) -> None:
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         with self.lock:
@@ -335,6 +349,7 @@ class Service:
         self.phase = "scanning"
         store = Store(cfg.database)
         try:
+            plan = self.budget_plan(cfg, store)
             for item in todo:
                 if self.stopping:
                     break
@@ -342,6 +357,13 @@ class Service:
                 self.last_scanned[item.key] = time.time()
                 now = datetime.now(timezone.utc).replace(microsecond=0)
                 before = client.calls
+                # every page, unless all watches together would pass the daily limit, or today's
+                # real count is close to it
+                day = now.strftime("%Y-%m-%d")
+                caps = [c for c in (plan.cap, budget.live_cap(budget.used_today(store) + self.extra_calls.get(day, 0),
+                                                               DAILY_CALL_LIMIT)) if c]
+                if caps:
+                    item = replace(item, max_pages=min(caps))
                 try:
                     scans = models.scan_any(item, client, store, now, cfg.currency, cfg.marketplace)
                 except (EbayError, OSError) as exc:

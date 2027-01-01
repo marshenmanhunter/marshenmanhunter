@@ -473,6 +473,16 @@ class WebModelsTest(unittest.TestCase):
         code, r = self.call("POST", "/api/archived/deck/restore")
         self.assertEqual(code, 200, r)
 
+    def test_each_model_row_carries_its_own_warnings(self):
+        models_ = [{"name": "RTX 4080 Super", "values": [RTX4080]}, {"name": "RX 7900 XTX", "values": [RX7900]}]
+        self.call("POST", "/api/items", {"values": self.values(
+            track_models=True, model_aspect=ASPECT, model_category_id=CAT, models=models_, min_sample=13)})
+        self.svc.scan_once({"gpus"})
+        code, d = self.call("GET", "/api/items/gpus")
+        by = {m["name"]: m for m in d["models"]}
+        self.assertEqual(by["RTX 4080 Super"]["warnings"], [])  # 13 clean listings: enough
+        self.assertTrue(any("only 12 clean listings" in w for w in by["RX 7900 XTX"]["warnings"]))
+
     def test_old_watch_page_has_no_models(self):
         code, d = self.call("GET", "/api/items/deck")
         self.assertEqual(code, 200)

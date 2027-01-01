@@ -513,7 +513,8 @@ function modelTable(d) {
       h("td", { class: "name" }, h("span", { class: "swatch " + st[i].cls }), m.name,
         m.values.length > 1 || m.values[0] !== m.name ? h("div", { class: "small muted plain" }, m.values.join(" + ")) : null,
         m.error ? h("div", {}, h("span", { class: "badge bad", title: m.error }, "Last scan failed")) : null,
-        !m.error && m.learning ? h("div", {}, h("span", { class: "badge warn" }, "Learning")) : null),
+        !m.error && m.learning ? h("div", {}, h("span", { class: "badge warn" }, "Learning")) : null,
+        (m.warnings || []).map((w) => h("div", { class: "small warn-text plain" }, w))),
       h("td", { class: "r num" }, m.median != null ? money(m.median) : "n/a"),
       h("td", { class: "r num" }, m.lowest != null ? money(m.lowest) : "n/a"),
       h("td", { class: "r num" }, String(m.listings ?? 0)),
@@ -537,7 +538,7 @@ function statusText(item) {
   if (item.baseline === "asking") return h("span", { class: "badge good" }, "Alerting vs asking prices");
   const n = last.sold_n || 0;
   if (n >= item.sold_min_sample) return h("span", { class: "badge good" }, "Alerting vs likely-sold");
-  if (!last.complete) return h("span", { class: "badge warn" }, "Sold tracking paused: raise pages to fetch");
+  if (!last.complete) return h("span", { class: "badge warn" }, "Sold tracking paused: search too big");
   return h("span", { class: "badge warn" }, "Learning: " + n + " of " + item.sold_min_sample + " sales seen");
 }
 
@@ -562,7 +563,18 @@ async function pageHome(app) {
     h("div", { class: "summary-line" },
       h("span", {}, "Expected eBay calls per day ", h("b", { class: "num" }, "about " + (st.calls_est_day || 0).toLocaleString())),
       st.archived ? h("a", { href: "#/archived" }, st.archived + " archived") : null),
+    budgetNotice(st.budget),
     h("div", { class: "grid" }, items.map(itemCard), h("a", { class: "card add-card", href: "#/add" }, "+ Add an item to watch")));
+}
+
+// Shown only when all watches together would pass eBay's daily limit and the biggest searches get fewer pages
+function budgetNotice(b) {
+  if (!b || !b.cap) return null;
+  return h("div", { class: "box warn small mb16" },
+    "With every page of every search, your watches need about " + b.needed.toLocaleString() + " eBay calls a day, past the " +
+    b.limit.toLocaleString() + " limit. So the biggest searches fetch up to " + b.cap + (b.cap === 1 ? " page" : " pages") + " a scan: " +
+    b.limited.map((e) => e.name + " (needs " + e.pages + ")").join(", ") +
+    ". Their medians come from a sample and sold tracking stays off. Narrow them with Test search on their Edit page, or scan them less often.");
 }
 
 function modelCard(it) {
@@ -817,7 +829,6 @@ async function pageForm(app, key) {
   const defaultEvery = key ? d.default_every : (STATE ? STATE.interval : 60);
   inp("scan_every_minutes", { type: "number", min: 1, step: 1, value: form.scan_every_minutes ?? "", placeholder: "default (" + defaultEvery + ")" });
   inp("deal_pct", { type: "number", min: 1, max: 95, step: 1, value: Math.round((form.deal_pct ?? 0.2) * 100) });
-  inp("max_pages", { type: "number", min: 1, max: 50, value: form.max_pages ?? 3 });
   inp("category_id", { value: form.category_id || "", placeholder: "optional" });
   inp("item_location_country", { value: form.item_location_country || "", placeholder: "any, or a code like US" });
   inp("min_sample", { type: "number", min: 1, value: form.min_sample });
@@ -855,7 +866,7 @@ async function pageForm(app, key) {
       min_price: num(f.min_price), max_price: num(f.max_price),
       deal_pct: num(f.deal_pct) / 100, suspicious_pct: num(f.suspicious_pct) / 100,
       scan_every_minutes: num(f.scan_every_minutes),
-      max_pages: num(f.max_pages), category_id: f.category_id.value.trim() || null,
+      category_id: f.category_id.value.trim() || null,
       item_location_country: f.item_location_country.value.trim().toUpperCase() || null,
       min_sample: num(f.min_sample), deal_min_z: num(f.deal_min_z),
       min_seller_score: num(f.min_seller_score), min_seller_pct: num(f.min_seller_pct),
@@ -913,7 +924,7 @@ async function pageForm(app, key) {
     h("div", { class: "field" }, h("label", { class: "inline" }, f.check_variations, "Price multi-option listings by the option you want"),
       h("div", { class: "hint" }, "A listing with several options (storage, color, size) shows its cheapest option's price. pricewatch looks up the options and uses the cheapest in-stock one that passes your required and excluded words. 1 API call per such listing, reused for 6 hours.")),
     h("details", { class: "adv" }, h("summary", {}, "Advanced"),
-      h("div", { class: "row" }, field("Pages to fetch", f.max_pages, "200 listings per page, 1 API call each. Raise it when a scan says only part was fetched."), field("eBay category ID", f.category_id, "From an eBay category page URL.")),
+      h("div", { class: "row" }, field("eBay category ID", f.category_id, "Keeps only listings in one eBay category. Test search suggests one when a search spills into others.")),
       h("div", { class: "row" }, field("Item location country", f.item_location_country), field("Minimum listings for stats", f.min_sample)),
       h("div", { class: "row" }, field("Deal strength (robust z)", f.deal_min_z, "How unusual a price must be, not only how cheap. 2 is a good start."), field("Too good to be true (%)", f.suspicious_pct, "At or past this, a deal becomes \u201ccheck carefully\u201d.")),
       h("div", { class: "row" }, field("Minimum seller feedback", f.min_seller_score), field("Minimum seller rating (%)", f.min_seller_pct)),
@@ -1086,6 +1097,29 @@ function budgetLines(r) {
   return out;
 }
 
+/* Test search: how big this search is, what every scan of it costs, and where its listings
+   come from (eBay's counts of every matching listing), so you know what to filter out. */
+function sizeReport(r) {
+  const out = [];
+  const hints = r.hints || [];
+  if (r.too_many) {
+    const pct = Math.round((r.calls_per_day / (r.call_limit || 5000)) * 100);
+    const lines = [h("b", {}, "Big search. "),
+      r.total.toLocaleString() + " listings match. Every scan fetches " + (r.too_big ? "as many as eBay allows: " : "all of them: ") + r.pages_needed + " pages, about " +
+      r.calls_per_day.toLocaleString() + " API calls a day at this schedule (" + pct + "% of your " + (r.call_limit || 5000).toLocaleString() + ")."];
+    if (r.too_big) lines.push(" eBay returns at most 10,000 listings per search, so scans see only part of this one. Narrow it to track it fully.");
+    if (r.budget_cap) lines.push(" With your other watches that passes " + (r.call_limit || 5000).toLocaleString() + " a day, so scans would fetch " +
+      r.budget_cap + " of " + r.pages_needed + " pages. The median would come from a sample and sold tracking would stay off.");
+    out.push(h("div", { class: "box warn small" }, lines));
+    if (hints.length) out.push(h("h3", { class: "mt12" }, "Where to narrow it"), h("ul", { class: "reason-list" }, hints.map((t) => h("li", {}, t))));
+  } else if (hints.length) {
+    out.push(h("details", { class: "mt8" }, h("summary", {}, "Where these listings come from"), h("ul", { class: "reason-list" }, hints.map((t) => h("li", {}, t)))));
+  }
+  if ((r.categories || []).length > 1) out.push(h("details", { class: "mt8" }, h("summary", {}, "Listings by eBay category"),
+    h("ul", { class: "reason-list" }, r.categories.map((c) => h("li", {}, c.name + " (ID " + c.id + ") \u00d7" + c.count.toLocaleString())))));
+  return out;
+}
+
 function renderPreview(box, r) {
   CURRENCY = r.currency || CURRENCY;
   const kids = [h("h2", {}, "Test search results")];
@@ -1094,10 +1128,10 @@ function renderPreview(box, r) {
     tile("Matching on eBay", r.total.toLocaleString(), r.complete ? "all fetched" : "fetched " + r.fetched),
     tile("Clean listings", String(r.kept), r.excluded + " filtered out"),
     tile("Asking median", sm ? money(sm.median) : "n/a", sm ? "middle half " + money(sm.p25, { whole: true }) + " to " + money(sm.p75, { whole: true }) : "")));
-  if (!r.complete) kids.push(h("div", { class: "box warn small" }, "This search matches " + r.total.toLocaleString() + " listings, but " + r.max_pages + " pages fetch " + (r.max_pages * 200) +
-    ". Sold tracking needs every listing. Set Pages to fetch to " + r.pages_needed + " (Advanced), or narrow the search."));
+  kids.push(...sizeReport(r));
   if (sm === null) kids.push(h("div", { class: "box warn small" }, "Fewer than " + r.min_sample + " clean listings. Stats need more. Loosen the filters or broaden the search."));
-  kids.push(h("p", { class: "small muted" }, "This test used " + r.calls + (r.calls === 1 ? " API call." : " API calls.") + " Scanning this item costs about " + r.calls_per_day.toLocaleString() + " calls a day at this schedule."));
+  kids.push(h("p", { class: "small muted" }, "This test used " + r.calls + (r.calls === 1 ? " API call." : " API calls.") + " Scanning this item costs about " + r.calls_per_day.toLocaleString() + " calls a day at this schedule" +
+    (r.calls_all_watches != null ? ". All watches: about " + r.calls_all_watches.toLocaleString() + " of " + (r.call_limit || 5000).toLocaleString() + "." : ".")));
   if (r.option_groups) kids.push(h("p", { class: "small" }, r.option_groups + (r.option_groups === 1 ? " listing has" : " listings have") +
     " several options (storage, color, size). " + r.priced_by_option + " of them " + (r.priced_by_option === 1 ? "has" : "have") +
     " an option that matches your filters, priced at that option. Their titles show the option in [brackets]."));

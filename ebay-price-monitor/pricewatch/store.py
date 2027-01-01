@@ -173,6 +173,7 @@ NEW_COLUMNS = {
         ("excluded_reasons", "TEXT"),
         ("search_sig", "TEXT"),
         ("error", "TEXT"),
+        ("search_calls", "INTEGER"),  # pages fetched, plus the cheapest page when the search stopped short
     ],
     "listings": [
         ("price", "REAL"),

@@ -15,6 +15,7 @@ from .config import AppConfig, ItemConfig
 
 PAGE_SIZE = 200  # Browse API maximum
 MAX_OFFSET = 9_800  # Browse API caps offset + limit at 10,000
+REFINEMENT_GROUPS = "MATCHING_ITEMS,CATEGORY_REFINEMENTS,CONDITION_REFINEMENTS,BUYING_OPTION_REFINEMENTS"
 SCOPE = "https://api.ebay.com/oauth/api_scope"
 SINGLE_LOOKUP_LIMIT = 25  # one-at-a-time stock lookups per call to availability()
 # Keys that eBay refused the batch item lookup for (it needs the buy.item.bulk permission, which new
@@ -50,6 +51,8 @@ class SearchResult:
     main: list[dict[str, Any]]  # unbiased sample, used for price stats
     extra: list[dict[str, Any]] = field(default_factory=list)  # cheapest-first page, deal hunting only
     complete: bool = True  # True when `main` holds every matching listing
+    calls: int | None = None  # API calls the search made
+    refinement: dict[str, Any] | None = None  # eBay's counts by category and condition, when asked for
 
 
 class EbayClient:
@@ -123,8 +126,11 @@ class EbayClient:
             parts.append(f"itemLocationCountry:{item.item_location_country}")
         return ",".join(parts)
 
-    def search_page(self, item: ItemConfig, offset: int = 0, sort: str | None = None) -> dict[str, Any]:
+    def search_page(self, item: ItemConfig, offset: int = 0, sort: str | None = None,
+                    fieldgroups: str | None = None) -> dict[str, Any]:
         params: dict[str, Any] = {"q": item.query, "limit": PAGE_SIZE, "offset": offset}
+        if fieldgroups:
+            params["fieldgroups"] = fieldgroups
         flt = self.filter_string(item)
         if flt:
             params["filter"] = flt
@@ -249,14 +255,21 @@ class EbayClient:
             out.setdefault(iid, {"missing": True})
         return out
 
-    def search(self, item: ItemConfig) -> SearchResult:
+    def search(self, item: ItemConfig, refinements: bool = False) -> SearchResult:
+        """Fetch up to item.max_pages pages. With refinements, the first page also brings eBay's
+        counts of every matching listing by category, condition and listing type, at no extra call."""
         main: dict[str, dict[str, Any]] = {}
         total = 0
+        calls = 0
+        refinement = None
         for page in range(item.max_pages):
             offset = page * PAGE_SIZE
             if offset > MAX_OFFSET:
                 break
-            data = self.search_page(item, offset=offset)
+            data = self.search_page(item, offset=offset, fieldgroups=REFINEMENT_GROUPS if refinements and page == 0 else None)
+            calls += 1
+            if page == 0:
+                refinement = data.get("refinement")
             total = int(data.get("total", 0))
             batch = data.get("itemSummaries") or []
             for raw in batch:
@@ -269,4 +282,6 @@ class EbayClient:
         if not complete:
             # The default sort is a sample. Pull the cheapest page too so no low price slips by.
             extra = self.search_page(item, sort="price").get("itemSummaries") or []
-        return SearchResult(total=total, main=list(main.values()), extra=extra, complete=complete)
+            calls += 1
+        return SearchResult(total=total, main=list(main.values()), extra=extra, complete=complete,
+                            calls=calls, refinement=refinement if refinements else None)

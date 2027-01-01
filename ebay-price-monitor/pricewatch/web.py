@@ -25,7 +25,7 @@ import re
 import secrets
 import threading
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -33,7 +33,7 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, quote_plus, urlparse
 
-from . import __version__, configedit, models, notify, variations, verify
+from . import __version__, budget, configedit, models, notify, variations, verify
 from .config import MARKETPLACE_CURRENCY, AppConfig, ConfigError, build_item, credential_problems, load_config, mask
 from .ebay import EbayAuthError, EbayClient, EbayError
 from .listing import ListingFilter, normalize, reason_key
@@ -41,6 +41,8 @@ from .stats import daily_medians, pct_change, summarize
 from .service import DAILY_CALL_LIMIT
 
 BUDGET_WARN = 4000  # warn before saving when all watches together would pass this many calls a day
+TEST_PAGES = 3  # a test search fetches a sample; scans fetch every page
+BIG_WATCH = DAILY_CALL_LIMIT // 5  # Test search warns when one watch would use a fifth of the day's calls
 from .store import Store
 
 STATIC = Path(__file__).resolve().parent / "web"
@@ -193,7 +195,9 @@ class App:
                 "SELECT COALESCE(SUM(api_calls),0) AS n FROM runs WHERE ts >= ?", (today,)
             ).fetchone()
             out["calls_today"] = int(row["n"]) + svc.extra_calls.get(today, 0)
-            est = 0.0
+            plan = svc.budget_plan(cfg, store) if cfg else budget.plan([])
+            out["budget"] = {"cap": plan.cap, "needed": plan.needed, "planned": plan.planned, "limit": plan.limit,
+                             "limited": [{"key": e.key, "name": e.name, "pages": e.need_pages} for e in plan.limited]}
             since = datetime.now(timezone.utc) - timedelta(days=30)
             for item in (cfg.items if cfg else []):
                 last = store.conn.execute(
@@ -202,8 +206,6 @@ class App:
                 last_ok = store.conn.execute(
                     "SELECT * FROM runs WHERE item_key=? AND error IS NULL ORDER BY id DESC LIMIT 1", (item.key,)
                 ).fetchone()
-                if item.enabled:
-                    est += self._watch_calls_per_day(store, item)
                 runs = store.runs(item.key, since=since)
                 series = daily_medians([(r["ts"], r["median"]) for r in runs])
                 sold_series = daily_medians([(r["ts"], r["sold_median"]) for r in runs
@@ -233,7 +235,7 @@ class App:
                     "outlier_count": last_ok["outliers"] if last_ok and "outliers" in last_ok.keys() else None,
                     "models": self._model_rows(store, item, since) if models.tracking(item) else None,
                 })
-            out["calls_est_day"] = round(est)
+            out["calls_est_day"] = plan.planned
             current = {i.key for i in (cfg.items if cfg else [])}
             out["archived"] = len(self._archived_keys(store, current))
         finally:
@@ -249,15 +251,14 @@ class App:
         return [k for k in keys if k not in current and not ("--" in k and k.split("--", 1)[0] in parents)]
 
     def _watch_calls_per_day(self, store, item) -> float:
-        """API calls a day for a saved watch, from its last good scan (each model's, for a watch
-        with tracked models), times scans a day."""
+        """API calls a day for a saved watch with every page fetched, from its recent scans (each
+        model's, for a watch with tracked models)."""
         per_day = 86400 / self.svc.item_interval(item)
-        keys = [m.key for m in models.sub_items(item)] if models.tracking(item) else [item.key]
+        subs = models.sub_items(item) if models.tracking(item) else [item]
         total = 0.0
-        for k in keys:
-            row = store.conn.execute(
-                "SELECT api_calls FROM runs WHERE item_key=? AND error IS NULL ORDER BY id DESC LIMIT 1", (k,)).fetchone()
-            total += (row["api_calls"] if row and row["api_calls"] else item.max_pages) * per_day
+        for sub in subs:  # every page of every search, as the budget planner counts it
+            e = budget.entry(store, sub.key, sub.name, per_day)
+            total += e.other_per_day + e.need_pages * e.scans_per_day
         if models.tracking(item):
             total += 1  # the daily breakdown
         return total
@@ -280,6 +281,8 @@ class App:
                 "learning": bool(last["learning"]) if last and last["learning"] is not None else False,
                 "last_ts": last["ts"] if last else None,
                 "error": err["error"] if err and err["error"] else None,
+                # what the last scan of this model warned about (only part fetched, too few listings)
+                "warnings": [w for w in (_row(last).get("warnings") or []) if not w.startswith("learning")] if last else [],
                 "series": [[d.isoformat(), v] for d, v in series],
             })
         return out
@@ -850,8 +853,8 @@ class App:
             raise ApiError(400, "Add your eBay keys in Settings first.")
         item = self._form_item(cfg, body)
         client = EbayClient(cfg)
-        try:
-            result = client.search(item)
+        try:  # a sample, plus eBay's counts of every matching listing by category and condition
+            result = client.search(replace(item, max_pages=TEST_PAGES), refinements=True)
         except EbayAuthError:
             raise ApiError(400, "eBay rejected your keys. Check them in Settings.") from None
         except (EbayError, OSError) as exc:
@@ -889,7 +892,7 @@ class App:
         reasons: dict[str, int] = {}
         for _, r in excluded:
             reasons[reason_key(r)] = reasons.get(reason_key(r), 0) + 1
-        pages_needed = max(1, math.ceil(result.total / 200))
+        pages_needed = budget.pages_for(result.total)
 
         def li(l, reason=None):
             d = {"title": l.title, "total": l.total, "url": l.url, "image_url": l.image_url, "condition": l.condition,
@@ -935,13 +938,78 @@ class App:
             "priced_by_option": sum(1 for l in kept if l.variant_id),
             "unbuyable": check.unbuyable,
             "check_warnings": check.warnings,
-            "pages_needed": min(pages_needed, 50),
-            "max_pages": item.max_pages,
-            "calls_per_day": self._calls_per_day(item, pages_needed, result.complete,
-                                                 groups + check.priced_by_option, client.stock_batch),
+            "pages_needed": pages_needed,
             "min_sample": item.min_sample,
             "currency": cfg.currency,
-        }, **out_models}
+        }, **self._size_report(cfg, item, result, pages_needed, groups + check.priced_by_option, client.stock_batch,
+                               s, [l.total for l in sample]), **out_models}
+
+    def _size_report(self, cfg, item, result, pages_needed, groups, batch, s, prices) -> dict:
+        """What every scan of this search costs with every page fetched, whether the daily budget
+        would limit it, and where its listings come from, so you know what to filter out."""
+        per_day = self._calls_per_day(item, pages_needed, result.total <= budget.MAX_PAGES * budget.PAGE_SIZE,
+                                      groups, batch)
+        scans = 86400 / self.svc.item_interval(item)
+        store = self.store(cfg)
+        try:
+            others = [budget.entry(store, sub.key, sub.name, 86400 / self.svc.item_interval(i))
+                      for i in cfg.items if i.enabled and i.key != item.key
+                      for sub in (models.sub_items(i) if models.tracking(i) else [i])]
+        finally:
+            store.close()
+        this = budget.Entry(item.key, item.name, scans, pages_needed, max(0.0, per_day - pages_needed * scans))
+        plan = budget.plan(others + [this], DAILY_CALL_LIMIT)
+        capped = plan.cap is not None and pages_needed > plan.cap
+        too_big = result.total > budget.MAX_PAGES * budget.PAGE_SIZE
+        too_many = too_big or capped or per_day > BIG_WATCH
+        cats, conds, hints = filter_hints(item, result.refinement or {}, result.total, s, prices, cfg.currency)
+        if too_many and not models.tracking(item):
+            hints.append("Or tick Track models: each model then gets its own, smaller search.")
+        return {
+            "calls_per_day": per_day,
+            "calls_all_watches": plan.needed,
+            "call_limit": DAILY_CALL_LIMIT,
+            "too_many": too_many,
+            "too_big": too_big,
+            "budget_cap": plan.cap if capped else None,
+            "categories": cats, "conditions": conds, "hints": hints,
+        }
+
+
+def filter_hints(item, ref: dict, total: int, s, prices: list[float], currency: str) -> tuple[list, list, list]:
+    """Where a search's listings come from, from eBay's counts of every matching listing, and
+    plain hints on what to filter out. Returns (categories, conditions, hints)."""
+    cats = sorted(({"id": str(c.get("categoryId")), "name": c.get("categoryName") or str(c.get("categoryId")),
+                    "count": int(c.get("matchCount") or 0)} for c in ref.get("categoryDistributions") or []),
+                  key=lambda c: -c["count"])
+    conds = sorted(({"id": str(c.get("conditionId")), "name": c.get("condition") or str(c.get("conditionId")),
+                     "count": int(c.get("matchCount") or 0)} for c in ref.get("conditionDistributions") or []),
+                   key=lambda c: -c["count"])
+    hints = []
+    if len(cats) > 1 and not item.category_id:
+        top = cats[0]
+        rest = max(0, total - top["count"])
+        if rest >= max(20, total * 0.05):
+            biggest = ", ".join(f"{c['name']} ({c['count']:,})" for c in cats[1:4])
+            hints.append(f"{rest:,} listings sit outside {top['name']}, mostly {biggest}. Set eBay category ID "
+                         f"{top['id']} under Advanced to keep only {top['name']}.")
+    if len(conds) > 1 and not item.condition_ids:
+        listed = ", ".join(f"{c['name']} ({c['count']:,})" for c in conds[:5])
+        hints.append(f"No condition is ticked, so every condition counts: {listed}. Tick only the ones you want. "
+                     "New and used sell at different prices, so they work best as separate watches.")
+    if s and prices:
+        low, high = s.median * 0.4, s.median * 2.5
+        n_low = sum(1 for p in prices if p < low)
+        n_high = sum(1 for p in prices if p > high)
+        if item.min_price is None and n_low >= max(3, len(prices) * 0.05):
+            hints.append(f"{n_low} of the {len(prices)} listings in this test cost under {notify.money(low, currency)}, "
+                         f"less than 40% of the median. That is usually parts, boxes or accessories. "
+                         f"Set a lowest price near {notify.money(low, currency)}.")
+        if item.max_price is None and n_high >= max(3, len(prices) * 0.05):
+            hints.append(f"{n_high} of the {len(prices)} listings in this test cost over {notify.money(high, currency)}, "
+                         f"2.5 times the median. That is usually bundles or whole systems. "
+                         f"Set a highest price near {notify.money(high, currency)}.")
+    return cats, conds, hints
 
 
 ROUTES: list[tuple[str, re.Pattern, str]] = []

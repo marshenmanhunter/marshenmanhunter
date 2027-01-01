@@ -11,7 +11,7 @@ from .config import ItemConfig
 from .ebay import SearchResult
 from .listing import Listing, ListingFilter, normalize, reason_key
 from .stats import Summary, robust_z, summarize
-from . import variations, verify
+from . import budget, variations, verify
 from .store import GONE_SEARCH_CHANGED, Store
 
 
@@ -201,9 +201,14 @@ def run_item(
             "Stats skipped. Loosen filters or broaden the query."
         )
     if not result.complete:
+        if result.total > budget.MAX_PAGES * budget.PAGE_SIZE:
+            why = "eBay returns at most 10,000 listings per search"
+        else:
+            why = (f"the daily API budget limits this search to {item.max_pages} "
+                   f"{'page' if item.max_pages == 1 else 'pages'} a scan")
         rep.warnings.append(
-            f"{result.total} listings match but only {len(main_ids)} were fetched. "
-            "Stats use a sample and sold tracking is paused. Narrow the query or raise max_pages."
+            f"{result.total} listings match but only {len(main_ids)} were fetched: {why}. "
+            "Stats use a sample and sold tracking is paused. Test search (Edit) shows what to filter out."
         )
 
     sig = item.search_signature(marketplace)
@@ -262,6 +267,7 @@ def run_item(
         baseline_label=rep.baseline_label, learning=int(rep.learning),
         outliers=len(rep.candidates), new_alerts=len(rep.new_alerts), api_calls=rep.api_calls,
         duration_s=rep.duration_s, warnings=rep.warnings, excluded_reasons=reasons, search_sig=sig,
+        search_calls=result.calls,
     )
     alerted = {c.listing.item_id for c in rep.new_alerts}
     store.record_candidates(rep.run_id, item.key, rep.candidates, alerted)

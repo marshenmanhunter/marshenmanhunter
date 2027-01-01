@@ -150,6 +150,7 @@ def _coerce(k: str, v: Any) -> Any:
 def clean_values(defaults: dict | None, values: dict[str, Any]) -> dict[str, Any]:
     """Turn submitted form values into the smallest item entry: name, query, and only the
     settings that differ from the defaults. Raises ValueError with a readable message."""
+    values = {k: v for k, v in values.items() if k != "max_pages"}  # no longer a setting: scans fetch every page
     unknown = (set(values) - ITEM_FIELDS - {"default_exclude_words"}) | (set(values) & INTERNAL_FIELDS)
     if unknown:
         raise ValueError(f"unknown setting(s): {', '.join(sorted(unknown))}")

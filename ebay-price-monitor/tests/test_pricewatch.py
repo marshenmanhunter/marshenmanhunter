@@ -381,9 +381,11 @@ class EbayClientTest(unittest.TestCase):
         self.assertIn("Cert ID", str(ctx.exception))
 
     def test_pagination_and_cheap_pass(self):
+        from dataclasses import replace
+
         sess = FakeSession(total=1000)
         client = EbayClient(self.cfg, session=sess)
-        res = client.search(self.cfg.items[0])
+        res = client.search(replace(self.cfg.items[0], max_pages=3))  # a page limit, as the daily budget sets it
         self.assertFalse(res.complete)
         self.assertEqual(len(res.main), 600)
         self.assertEqual([p["offset"] for _, p in sess.gets], [0, 200, 400, 0])
@@ -657,8 +659,8 @@ class ConfigEditTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ce.save_item(self.store, cfg.defaults, None, {"name": "Switch OLED", "query": "x"})
         with self.assertRaises(ValueError) as ctx:
-            ce.save_item(self.store, cfg.defaults, None, {"name": "Y", "query": "y", "max_pages": "lots"})
-        self.assertIn("pages to fetch", str(ctx.exception))
+            ce.save_item(self.store, cfg.defaults, None, {"name": "Y", "query": "y", "min_sample": "lots"})
+        self.assertIn("whole number", str(ctx.exception))
 
     def test_rename_moves_history_and_remove_keeps_it(self):
         from pricewatch import configedit as ce

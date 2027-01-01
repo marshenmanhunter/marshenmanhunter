@@ -83,7 +83,7 @@ class ItemConfig:
     min_price: float | None = None
     max_price: float | None = None
     item_location_country: str | None = None
-    max_pages: int = 3
+    max_pages: int = 50  # every page (eBay stops at 10,000 listings). The daily budget lowers it per scan.
     # Title filters
     require_words: list[str] = field(default_factory=list)
     exclude_words: list[str] = field(default_factory=list)
@@ -296,9 +296,12 @@ def load_config(path: str | Path) -> AppConfig:
     yaml_item_count = len(raw_items)
     items_source = "web page" if web_items else "config.yaml"
     items = []
+    # max_pages is no longer a setting: scans fetch every page unless the daily API budget says otherwise
+    defaults = {k: v for k, v in defaults.items() if k != "max_pages"}
     for raw in web_items or raw_items:
         if not isinstance(raw, dict):
             raise ConfigError("each item under 'items:' should start with '- name:'")
+        raw = {k: v for k, v in raw.items() if k != "max_pages"}
         try:
             items.append(build_item(defaults, raw))
         except (TypeError, ValueError) as exc:

@@ -423,7 +423,7 @@ docker run -d --name pricewatch --restart unless-stopped \
 | Banner: `eBay rejected your keys` | The page saved them fine. See [Get your eBay API keys](#get-your-ebay-api-keys). The app retries every 5 minutes, and right away when you save new keys. |
 | `config.yaml is not valid YAML at line N` | You edited the file by hand. Fix the indent on that line. Use spaces, not tabs. |
 | Install fails with `denied` or `unauthorized` pulling the image | The image on GitHub is private. The repo owner sets it public once: GitHub profile > Packages > pricewatch > Package settings > Change visibility > Public. |
-| Badge: `Sold tracking paused: raise pages to fetch` | More listings match than the scan fetches. Edit the item, open Advanced, and raise Pages to fetch. Test search tells you the number. |
+| Badge: `Sold tracking paused: search too big` | The scan fetched only part of the listings, because eBay stops at 10,000 or your watches together passed 5,000 calls a day. Edit the item and press Test search: it shows where the listings come from and what to filter out. |
 
 ---
 
@@ -565,7 +565,7 @@ Same on every system, inside the activated virtualenv.
 
 Hourly suits most items. Faster scans catch deals sooner and sharpen the likely-sold estimate. Underpriced listings on popular items sell within minutes because resellers run alert tools too, so scan those every 5 to 15 minutes.
 
-**API budget:** the Browse API allows 5,000 calls per day by default. One scan costs 1 call per 200 listings, plus 1 extra call when a search has more listings than `max_pages` covers. 10 items x 3 pages x 24 scans = 720 calls per day. One item every 5 minutes = 288 calls per day.
+**API budget:** the Browse API allows 5,000 calls per day by default. Every scan fetches all the listings its search matches, at 1 call per 200 listings, plus the stock checks. A 1,200-listing search scanned hourly costs 6 x 24 = 144 search calls a day. When all your watches together would pass 5,000 calls a day, pricewatch gives the biggest searches fewer pages (plus 1 page of the cheapest listings), so small searches keep every page, and the dashboard says which ones. When today's real count gets close to 5,000, scans fetch only the calls left. Test search shows the daily cost before you save, warns when a search is big, and says where its listings come from (eBay's own counts by category and condition) so you know what to filter out.
 
 ## How a listing becomes an alert
 
@@ -604,7 +604,7 @@ How it works:
 
 ## Tuning
 
-- **No alerts ever:** check for "learning" or "only N were fetched" warnings in `run` output. Narrow the query, add `min_price`/`max_price`, or raise `max_pages`.
+- **No alerts ever:** check for "learning" or "only N were fetched" warnings in `run` output. Narrow the query, add `min_price`/`max_price`, or set a category ID. Test search says which.
 - **Too many alerts:** raise `deal_pct` to 0.25 or 0.30, add exclude words, split new and used into separate items with `condition_ids`.
 - **Mixed models in results:** add the model number to `require_words`, add sibling models (`xm4`, `lcd`) to `exclude_words`.
 - **Bundles skew prices:** add `bundle`, `lot`, `with games` to `exclude_words`, or track bundles as their own item.
