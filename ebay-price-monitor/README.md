@@ -619,6 +619,28 @@ How it differs from item details:
 - No daily breakdown call and no "New model found" notices. Add new models yourself.
 - Titles are less exact than item details. Add words to the watch's exclude list for listings you don't want, like "laptop".
 
+## Views
+
+A view regroups a watch's saved listings by title words, so you switch between groupings on the watch page without a new scan. Example: a 32GB DDR5 watch tracks SODIMM and DIMM as models, and a "Speed" view regroups the same listings into 4800, 5600 and 6000.
+
+1. In Edit, open **Views** and press **Add view**. Give it a name, then one group per line: a name, a colon, then title words. Any of the words puts a listing in the group.
+   ```
+   4800: 4800, 38400
+   5600: 5600, 44800
+   6000: 6000, 48000
+   ```
+   A line with no colon uses its name as the word (`Crucial`). The first matching line wins, so put `SODIMM` above `DIMM`.
+2. On the watch page, pick the view under **View by**. The chart and table switch to its groups: median, lowest price and listings now, plus a daily median line per group.
+3. In the **Cheapest now** tab, **Show the 25 cheapest** filters by model or by any view group, including Other.
+
+How it works:
+
+- No API calls. Views read the listings pricewatch already saved, and past days fill in right away from saved price changes.
+- Numbers match whole: `5600` matches "DDR5-5600" and "PC5-5600", not "56000". Add the PC5 number (44800) for sellers who write that instead.
+- Listings that match no group count as Other. The page shows how many. A big Other count means sellers write it differently: add their words.
+- A view sees only what the watch fetched. On a watch with tracked models, that means only listings its models found.
+- Views don't alert. Deal alerts and sold tracking stay with the watch and its models.
+
 ## Tuning
 
 - **No alerts ever:** check for "learning" or "only N were fetched" warnings in `run` output. Narrow the query, add `min_price`/`max_price`, or set a category ID. Test search says which.

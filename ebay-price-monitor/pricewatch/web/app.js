@@ -644,6 +644,8 @@ function itemCard(it) {
 }
 
 let itemRange = 30;
+let itemView = (() => { try { return JSON.parse(localStorage.getItem("pw-views") || "{}"); } catch (e) { return {}; } })();  // per watch: the view picked on its page
+let itemCheap = {};  // per watch: the Cheapest now filter
 let itemTab = null;  // the tab you picked. Until then: below market, or cheapest when nothing is
 
 async function pageItem(app, key) {
@@ -695,8 +697,9 @@ async function pageItem(app, key) {
   if (last && last.warnings) last.warnings.filter((w) => !w.startsWith("learning")).forEach((w) => warnings.push(h("div", { class: "box warn small" }, w)));
   if (!d.watched) warnings.push(h("div", { class: "box warn small" }, "You no longer watch this item. Its history stays here. Restore it from Archived."));
 
-  const seg = h("div", { class: "seg" }, [[7, "7d"], [30, "30d"], [90, "90d"], [0, "All"]].map(([v, lab]) =>
+  const mkSeg = () => h("div", { class: "seg" }, [[7, "7d"], [30, "30d"], [90, "90d"], [0, "All"]].map(([v, lab]) =>
     h("button", { class: itemRange === v ? "on" : "", onclick: () => { itemRange = v; route(); } }, lab)));
+  const seg = mkSeg();
   const chartCard = tracked ? h("div", { class: "card" },
     h("div", { class: "chart-head" }, modelLegend(d.models), seg),
     modelChart(d.models)) : h("div", { class: "card" },
@@ -708,6 +711,31 @@ async function pageItem(app, key) {
         h("span", { class: "muted" }, "Dashed line: settings changed")),
       seg),
     priceChart(d.runs, d.events, d.sold_min_sample));
+
+  const modelCard = tracked ? h("div", { class: "card" },
+    h("h2", {}, "Models by " + (d.model_by === "title" ? "title words" : d.model_aspect || "item detail")),
+    h("p", { class: "muted small" }, "Each model is judged only against its own listings: own median, own deals, own sold tracking."),
+    modelTable(d),
+    d.models_left_out != null ? h("p", { class: "small muted mt8" }, d.models_left_out.toLocaleString() +
+      " listings in this search have no " + (d.model_aspect || "value") + " on eBay (or say \u201cDoes not apply\u201d), so they are not tracked.") : null) : null;
+  const vs = d.views || [];
+  const viewArea = h("div");
+  function drawView() {
+    const v = vs.find((x) => x.name === itemView[key]);
+    if (!v) { render(viewArea, chartCard, modelCard); return; }
+    render(viewArea, h("div", { class: "card" }, h("div", { class: "chart-head" }, modelLegend(v.rows), mkSeg()), modelChart(v.rows)),
+      h("div", { class: "card" }, h("h2", {}, "By " + v.name), viewTable(v)));
+  }
+  const viewSel = h("select", { id: "view-by", onchange: () => {
+    itemView[key] = viewSel.value || null;
+    try { localStorage.setItem("pw-views", JSON.stringify(itemView)); } catch (e) { /* private mode */ }
+    drawView();
+  } },
+    h("option", { value: "" }, tracked ? "Models" : "Price overview"),
+    vs.map((v) => h("option", { value: v.name, selected: itemView[key] === v.name }, v.name)));
+  const viewSwitch = vs.length ? h("div", { class: "view-switch mb8" }, h("label", { for: "view-by" }, "View by"), viewSel,
+    h("span", { class: "small muted" }, "Regroups saved listings. No API calls.")) : null;
+  drawView();
 
   const tabs = [
     ["outliers", "Below market", d.outliers.length],
@@ -733,13 +761,33 @@ async function pageItem(app, key) {
       h("div", { class: "muted small" }, "Search \u201c" + (d.settings.query || "") + "\u201d" + (last ? ". Last scan " + ago(last.ts) : "") +
         (d.enabled ? ". Scans every " + (d.every || d.default_every) + " min" + (d.every ? " (own schedule)" : "") + (d.next_scan_at ? ", next " + until(d.next_scan_at) : "") : ""))), actions),
     warnings.length ? h("div", { class: "stack mb16" }, warnings) : null,
-    tiles, chartCard, tracked ? h("div", { class: "card" },
-      h("h2", {}, "Models by " + (d.model_by === "title" ? "title words" : d.model_aspect || "item detail")),
-      h("p", { class: "muted small" }, "Each model is judged only against its own listings: own median, own deals, own sold tracking."),
-      modelTable(d),
-      d.models_left_out != null ? h("p", { class: "small muted mt8" }, d.models_left_out.toLocaleString() +
-        " listings in this search have no " + (d.model_aspect || "value") + " on eBay (or say \u201cDoes not apply\u201d), so they are not tracked.") : null) : null,
+    tiles, viewSwitch, viewArea,
     tabBar, body);
+}
+
+function cheapestTab(d, key, empty) {
+  const rowsOf = (list) => list.length ? list.map((l) => listingRow(l, [h("span", {}, "Listed " + ago(l.first_seen)),
+    l.group ? h("span", { class: "badge" }, l.group) : null], key)) : empty("No listings in this group right now.");
+  const opts = [h("option", { value: "" }, "All")];
+  if (d.models) opts.push(h("optgroup", { label: "Models" }, d.models.map((m) => h("option", { value: "m\u0001" + m.key }, m.name))));
+  (d.views || []).forEach((v) => opts.push(h("optgroup", { label: v.name },
+    v.rows.concat([{ name: "Other" }]).map((g) => h("option", { value: "v\u0001" + v.name + "\u0001" + g.name }, v.name + ": " + g.name)))));
+  const list = h("div");
+  if (opts.length === 1) return d.cheapest.length ? rowsOf(d.cheapest) : empty("No listings yet.");
+  const sel = h("select", { id: "cheap-filter", "aria-label": "Show" }, opts);
+  async function load() {
+    itemCheap[key] = sel.value;
+    if (!sel.value) { render(list, d.cheapest.length ? rowsOf(d.cheapest) : empty("No listings yet.")); return; }
+    const [kind, a, b] = sel.value.split("\u0001");
+    const q = kind === "m" ? "model=" + encodeURIComponent(a) : "view=" + encodeURIComponent(a) + "&group=" + encodeURIComponent(b);
+    render(list, h("p", { class: "muted small" }, "Loading..."));
+    try { render(list, rowsOf((await api("GET", `/api/items/${key}/cheapest?${q}`)).listings)); }
+    catch (e) { render(list, h("div", { class: "box bad small" }, e.message)); }
+  }
+  sel.addEventListener("change", load);
+  if (itemCheap[key] && Array.from(sel.options).some((o) => o.value === itemCheap[key])) sel.value = itemCheap[key];
+  load();
+  return [h("div", { class: "view-switch mb8" }, h("label", { for: "cheap-filter" }, "Show the 25 cheapest"), sel), list];
 }
 
 function tile(label, value, sub) {
@@ -763,7 +811,7 @@ function tabContent(tab, d, key, last) {
       ], key)),
     ];
   }
-  if (tab === "cheapest") return d.cheapest.length ? d.cheapest.map((l) => listingRow(l, [h("span", {}, "Listed " + ago(l.first_seen))], key)) : empty("No listings yet.");
+  if (tab === "cheapest") return cheapestTab(d, key, empty);
   if (tab === "drops") return d.drops.length ? d.drops.map((l) => listingRow(l, [
     h("span", { class: "badge good" }, "Down " + pct(1 - l.last_total / l.first_total)), h("span", {}, "was " + money(l.first_total) + ", listed " + ago(l.first_seen))], key)) : empty("No active listing has cut its price yet.");
   if (tab === "sold") return d.sold.length ? [h("p", { class: "muted small" }, "Listings that vanished between two complete scans. Most sold. Some were ended by the seller. These set the likely-sold median."),
@@ -877,9 +925,12 @@ async function pageForm(app, key) {
       notify_suspicious: f.notify_suspicious.checked,
       check_stock: f.check_stock.checked,
       check_variations: f.check_variations.checked,
-    }, mp.values());
+    }, mp ? mp.values() : {}, ve ? ve.values() : {});
   }
-  const mp = modelPanel(form, () => values());
+  // the panels read the form while they are built, so values() must work before they exist
+  let mp = null, ve = null;
+  mp = modelPanel(form, () => values());
+  ve = viewEditor(form);
   f.category_id.addEventListener("change", () => mp.redraw());
 
   const preview = h("div", { class: "card preview" }, h("h2", {}, "Test search"),
@@ -915,6 +966,7 @@ async function pageForm(app, key) {
       h("div", { class: "hint" }, "Auction prices are current bids, not final prices. Leave auctions off unless you want them.")),
     h("div", { class: "row" }, field("Lowest price", f.min_price, "Skips accessories and junk priced far below the real thing."), field("Highest price", f.max_price, "Skips bundles and price typos.")),
     mp.el,
+    ve.el,
     h("div", { class: "row" }, field("Scan every (minutes)", f.scan_every_minutes,
       "Blank follows the app's schedule (" + defaultEvery + " min). Shorter catches deals sooner but costs more API calls: Test search shows the daily cost.")),
     h("h2", { class: "mt8" }, "Alerts"),
@@ -1156,6 +1208,56 @@ function modelPanel(form, formValues) {
   return { el, values, apply: (cl) => { if (on.checked && !byTitle.on) { apply(cl); refreshEstimate(); } },
     counted: (rows) => { if (on.checked && byTitle.on) counted(rows); },
     redraw: () => { if (on.checked && byTitle.on) draw(); } };
+}
+
+/* Views on the add/edit form: ways to regroup this watch's saved listings by title words.
+   One group per line, "name: word, word". Any word puts a listing in the group. */
+function viewEditor(form) {
+  const list = (form.views || []).map((v) => ({ name: v.name, text: v.groups.map((g) =>
+    g.words.length === 1 && g.words[0] === g.name.toLowerCase() ? g.name : g.name + ": " + g.words.join(", ")).join("\n") }));
+  const body = h("div");
+  function parse(text) {
+    return text.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+      const i = l.indexOf(":");
+      const name = (i < 0 ? l : l.slice(0, i)).trim();
+      return { name, words: i < 0 ? [] : l.slice(i + 1).split(",").map((w) => w.trim().toLowerCase()).filter(Boolean) };
+    }).filter((g) => g.name);
+  }
+  function draw() {
+    render(body, list.map((v, i) => {
+      const name = h("input", { type: "text", value: v.name, placeholder: "Speed", "aria-label": "View name " + (i + 1) });
+      const text = h("textarea", { rows: 4, placeholder: "4800: 4800, 38400\n5600: 5600, 44800\n6000: 6000, 48000", "aria-label": "Groups for view " + (i + 1) });
+      text.value = v.text;
+      name.addEventListener("input", () => (v.name = name.value));
+      text.addEventListener("input", () => (v.text = text.value));
+      return h("div", { class: "view-edit mt8" },
+        h("div", { class: "actions" }, name, h("button", { type: "button", class: "small", onclick: () => { list.splice(i, 1); draw(); } }, "Remove view")),
+        text);
+    }), h("div", { class: "actions mt8" }, h("button", { type: "button", onclick: () => { list.push({ name: "", text: "" }); draw(); } }, "Add view")));
+  }
+  draw();
+  const el = h("div", { class: "track-box" },
+    h("div", { class: "track-head" }, h("label", {}, "Views"), h("span", { class: "tag" }, "Optional")),
+    h("div", { class: "hint" }, "Other ways to group this watch\u2019s listings on its page, like speed or brand. One group per line: a name, a colon, then title words. " +
+      "Any of the words puts a listing in the group, and the first matching line wins. A line with no colon uses its name as the word. " +
+      "Views use saved listings: no API calls, and past days fill in right away. Alerts stay with the watch and its models."),
+    body);
+  return { el, values: () => ({ views: list.filter((v) => v.name.trim()).map((v) => ({ name: v.name.trim(), groups: parse(v.text) })) }) };
+}
+
+function viewTable(v) {
+  const st = modelSeries(v.rows);
+  return [h("div", { class: "table-wrap" }, h("table", { class: "model-table" },
+    h("thead", {}, h("tr", {}, ["Group", "Median", "Lowest", "Listings"].map((c, i) => h("th", { class: i ? "r" : "" }, c)))),
+    h("tbody", {}, v.rows.map((g, i) => h("tr", {},
+      h("td", { class: "name" }, h("span", { class: "swatch " + st[i].cls }), g.name,
+        h("div", { class: "small muted plain" }, "title has any of: " + g.words.join(", "))),
+      h("td", { class: "r num" }, g.median != null ? money(g.median) : "n/a"),
+      h("td", { class: "r num" }, g.lowest != null ? money(g.lowest) : "n/a"),
+      h("td", { class: "r num" }, String(g.listings))))))),
+  h("p", { class: "small muted mt8" }, v.other.toLocaleString() + " of " + v.total.toLocaleString() +
+    " listings match no group (Other). " + (v.total && v.other > v.total / 3 ? "That is a lot: add words for how sellers write it. " : "") +
+    "Built from saved listings, so switching costs no API calls.")];
 }
 
 function budgetLines(r) {

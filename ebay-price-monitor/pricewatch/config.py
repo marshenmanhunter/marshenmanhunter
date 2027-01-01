@@ -111,6 +111,9 @@ class ItemConfig:
     # "title": models are title words, {"name", "words"}, for categories where sellers leave details empty.
     model_by: str = "detail"
     models: list[dict] = field(default_factory=list)
+    # ways to regroup saved listings on the watch page, by title words: no API call, no alerts
+    # [{"name": "Speed", "groups": [{"name": "5600", "words": ["5600", "44800"]}]}], any word matches
+    views: list[dict] = field(default_factory=list)
     # Set only on the per-model copies the scanner builds. Never saved.
     model_of: str | None = None  # the watch's name
     model_name: str | None = None
@@ -156,6 +159,18 @@ class ItemConfig:
             raise ValueError(f"{self.name}: max_pages must be at least 1")
         if self.scan_every_minutes is not None and self.scan_every_minutes < 1:
             raise ValueError(f"{self.name}: scan_every_minutes must be at least 1")
+        view_names = set()
+        for v in self.views:
+            vname = str((v or {}).get("name") or "").strip()
+            groups = (v or {}).get("groups") or []
+            if not vname or not groups:
+                raise ValueError(f"{self.name}: every view needs a name and at least one group")
+            if vname.lower() in view_names:
+                raise ValueError(f"{self.name}: two views are named {vname!r}")
+            view_names.add(vname.lower())
+            gnames = [str(g.get("name") or "").strip().lower() for g in groups]
+            if not all(gnames) or len(set(gnames)) < len(gnames):
+                raise ValueError(f"{self.name}: every group in view {vname!r} needs its own name")
         if self.model_by not in ("detail", "title"):
             raise ValueError(f"{self.name}: models are split by 'detail' or 'title', not {self.model_by!r}")
         if self.track_models and self.models:
@@ -176,6 +191,14 @@ class ItemConfig:
 
 ITEM_FIELDS = {f.name for f in fields(ItemConfig)}
 MERGED_LIST_FIELDS = {"exclude_words"}
+
+
+def _words(raw) -> list[str]:
+    """Lowercase words from a list or a comma-separated string."""
+    raw = raw or []
+    if isinstance(raw, str):
+        raw = raw.split(",")
+    return [" ".join(str(w).lower().split()) for w in raw if str(w).strip()]
 
 
 def build_item(defaults: dict[str, Any], raw: dict[str, Any]) -> ItemConfig:
@@ -209,6 +232,12 @@ def build_item(defaults: dict[str, Any], raw: dict[str, Any]) -> ItemConfig:
             merged.pop(k, None)
         else:
             merged[k] = str(merged[k])
+    if merged.get("views"):
+        merged["views"] = [{"name": " ".join(str(v.get("name") or "").split()),
+                            "groups": [{"name": " ".join(str(g.get("name") or "").split()),
+                                        "words": _words(g.get("words")) or [" ".join(str(g.get("name") or "").lower().split())]}
+                                       for g in v.get("groups") or [] if isinstance(g, dict)]}
+                           for v in merged["views"] if isinstance(v, dict)]
     if merged.get("models"):
         title = merged.get("model_by") == "title"
         out = []
@@ -216,12 +245,8 @@ def build_item(defaults: dict[str, Any], raw: dict[str, Any]) -> ItemConfig:
             if not isinstance(m, dict):
                 continue
             name = " ".join(str(m.get("name") or "").split())
-            if title:  # lowercase words, from a list or a comma-separated string; the name's words by default
-                raw_words = m.get("words") or []
-                if isinstance(raw_words, str):
-                    raw_words = raw_words.split(",")
-                words = [" ".join(str(w).lower().split()) for w in raw_words if str(w).strip()]
-                out.append({"name": name, "words": words or name.lower().split()})
+            if title:  # the name's words by default
+                out.append({"name": name, "words": _words(m.get("words")) or name.lower().split()})
             else:
                 out.append({"name": name, "values": [str(v) for v in m.get("values") or [] if str(v).strip()]})
         merged["models"] = out

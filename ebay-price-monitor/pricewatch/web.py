@@ -33,7 +33,7 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, quote_plus, urlparse
 
-from . import __version__, budget, configedit, models, notify, variations, verify
+from . import __version__, budget, configedit, models, notify, variations, verify, views
 from .config import MARKETPLACE_CURRENCY, AppConfig, ConfigError, build_item, credential_problems, load_config, mask
 from .ebay import EbayAuthError, EbayClient, EbayError
 from .listing import ListingFilter, normalize, reason_key
@@ -287,6 +287,49 @@ class App:
             })
         return out
 
+    @staticmethod
+    def _search_keys(item) -> list[str]:
+        return [s.key for s in models.sub_items(item)] if models.tracking(item) else [item.key]
+
+    def _views(self, store, item, since) -> list[dict]:
+        if item is None or not item.views:
+            return []
+        keys = self._search_keys(item)
+        today = datetime.now(timezone.utc).date()
+        return [views.compute(store, keys, v, since.date() if since else None, today) for v in item.views]
+
+    def cheapest(self, key: str, model: str | None, view: str | None, group: str | None, limit: int = 25) -> dict:
+        """The cheapest listings now, all or one model's or one view group's."""
+        cfg = self.cfg()
+        item = next((i for i in cfg.items if i.key == key), None)
+        if item is None:
+            raise ApiError(404, "no such item")
+        keys = self._search_keys(item)
+        names = {s.key: s.model_name for s in models.sub_items(item)} if models.tracking(item) else {}
+        if model:
+            if model not in keys:
+                raise ApiError(404, "no such model")
+            keys = [model]
+        v = views.find(item, view)
+        if view and v is None:
+            raise ApiError(404, "no such view")
+        store = self.store(cfg)
+        try:
+            out = []
+            for r in views.current(store, keys):
+                g = views.classify(r["title"], v) if v else None
+                if v and group and (g or views.OTHER) != group:
+                    continue
+                row = _row(r)
+                row["model"] = names.get(r["item_key"])
+                row["group"] = g
+                out.append(row)
+                if len(out) >= limit:
+                    break
+        finally:
+            store.close()
+        return {"listings": out}
+
     def item_detail(self, key: str, days: int | None) -> dict:
         cfg = self.cfg()
         item = next((i for i in cfg.items if i.key == key), None)
@@ -311,6 +354,7 @@ class App:
                 rows = self._model_rows(store, item, since)
                 out = self._model_watch_detail(store, cfg, item, settings, meta, rows,
                                                models.discovery_state(store, item), since)
+                out["views"] = self._views(store, item, since) if watched else []
                 if not watched:
                     out.update(watched=False, enabled=False, next_scan_at=None, new_models=[])
                 return out
@@ -346,6 +390,7 @@ class App:
                 "SELECT * FROM alert_log WHERE item_key=? ORDER BY ts DESC LIMIT 100", (key,))]
             total_runs = store.conn.execute("SELECT COUNT(*) AS n, MIN(ts) AS first FROM runs WHERE item_key=?",
                                             (key,)).fetchone()
+            view_rows = self._views(store, item, since)
         finally:
             store.close()
         site = EBAY_SITES.get(cfg.marketplace, "www.ebay.com")
@@ -379,6 +424,7 @@ class App:
             "events": events,
             "alerts": alerts,
             "currency": cfg.currency,
+            "views": view_rows,
         }
 
     def _model_watch_detail(self, store, cfg, item, settings, meta, model_rows, discovery, since) -> dict:
@@ -1207,6 +1253,10 @@ class Handler(BaseHTTPRequestHandler):
     def r_item(self, q, key):
         days = q.get("days")
         self._json(200, self.app.item_detail(key, int(days) if days and days.isdigit() else None))
+
+    @route("GET", r"/api/items/([a-z0-9-]+)/cheapest")
+    def r_cheapest(self, q, key):
+        self._json(200, self.app.cheapest(key, q.get("model"), q.get("view"), q.get("group")))
 
     @route("GET", r"/api/items/([a-z0-9-]+)/listings/([^/]+)")
     def r_listing(self, q, key, item_id):
