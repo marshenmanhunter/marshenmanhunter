@@ -205,6 +205,21 @@ textarea.input{height:auto;padding:8px 10px;resize:vertical}
 .help h3{font-size:13px;margin:4px 0 2px;color:var(--ink)}
 .help p,.help li{font-size:14px;color:var(--ink-2);line-height:1.55}
 .help ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px}
+.banner.plain{background:var(--surface-2)}
+.lay{display:flex;flex-direction:column;gap:10px}
+.lay-tab{border:1px solid var(--line);border-radius:var(--r-sm);padding:2px 10px}
+.lay-tab>.row:first-child{border-top:0}
+.lay-sec{padding-left:18px}
+.lay-move{width:auto;max-width:150px;height:30px;font-size:12.5px;padding:0 6px}
+.quicks{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}
+.quick{all:unset;box-sizing:border-box;display:flex;gap:10px;align-items:flex-start;padding:12px;border:1px solid var(--line);border-radius:var(--r-sm);cursor:pointer}
+.quick:hover{background:var(--surface-2);border-color:var(--line-2)}
+.quick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.quick svg{width:20px;height:20px;fill:none;stroke:var(--accent);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none;margin-top:2px}
+.quick b{display:block;font-size:14px}.quick small{color:var(--muted);font-size:12.5px}
+.lay-ctl{display:flex;align-items:center;gap:10px;margin-left:auto}
+.lay-sec .row-main{flex:1 1 130px}.lay-sec .row-title{white-space:normal}
+@media (max-width:560px){.lay-sec{flex-wrap:wrap;padding-left:4px;row-gap:6px}}
 .switch{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-2)}
 .switch input{accent-color:var(--accent);width:16px;height:16px}
 .chip.warn{background:var(--warn-bg);color:var(--warn)}
@@ -447,7 +462,7 @@ td.l,th.l{text-align:left}
         <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><path d="M7 11h18l-3.2 6.5L16 25l-5.8-7.5z" fill="var(--accent-ink)"/><path d="M16 5v6" stroke="var(--accent-ink)" stroke-width="2.2" stroke-linecap="round"/></svg>
         <b>Keel</b>
       </a>
-      <button class="icon-btn" id="hide-btn" data-act="toggle-hide" aria-pressed="false" aria-label="Hide amounts" title="Hide amounts"></button>
+      <div style="display:flex;gap:2px"><button class="icon-btn" id="add-btn" data-act="quick-add" aria-label="Add something" title="Add something"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button class="icon-btn" id="hide-btn" data-act="toggle-hide" aria-pressed="false" aria-label="Hide amounts" title="Hide amounts"></button></div>
     </div>
     <div class="nav" id="nav"></div>
     <div class="rail-foot" id="save-status"><span class="dot"></span><span>Connecting…</span></div>
@@ -546,12 +561,14 @@ const CADENCE = { weekly: 'Weekly', biweekly: 'Every 2 weeks', monthly: 'Monthly
 const PER_MONTH = { weekly: 52 / 12, biweekly: 26 / 12, monthly: 1, yearly: 1 / 12 };
 function defaultSettings() {
   return { v: 2, sample: false, currency: 'USD', groups: structuredClone(DEFAULT_GROUPS), categories: structuredClone(DEFAULT_CATS), accounts: [], budgets: {}, goals: [], recurring: [], rules: [],
-    household: { enabled: false, partnerName: '', split: 50 }, smoothing: { enabled: false, startBuffer: 0, window: 12, start: null }, trials: {}, payoff: { strategy: 'avalanche', extra: 0 }, pool: { enabled: false, ids: null }, nav: { order: [], hidden: [] }, bank: { autoSync: true, lastSync: null, links: {}, found: [], messages: [], lastError: null } };
+    household: { enabled: false, partnerName: '', split: 50 }, smoothing: { enabled: false, startBuffer: 0, window: 12, start: null }, trials: {}, payoff: { strategy: 'avalanche', extra: 0 }, pool: { enabled: false, ids: null }, nav: { order: [], hidden: [], place: {}, hiddenSections: [], secOrder: [] }, review: { last: null }, bank: { autoSync: true, lastSync: null, links: {}, found: [], messages: [], lastError: null } };
 }
 function normalizeSettings(s) {
   const d = defaultSettings();
   for (const k of Object.keys(d)) if (s[k] == null) s[k] = d[k];
-  for (const k of ['household', 'smoothing', 'payoff', 'pool', 'bank', 'nav']) s[k] = { ...d[k], ...s[k] };
+  for (const k of ['household', 'smoothing', 'payoff', 'pool', 'bank', 'nav', 'review']) s[k] = { ...d[k], ...s[k] };
+  // Once: Reports starts hidden, so the left side shows five tabs. One switch in Settings brings it back.
+  if (!s.nav.v) { s.nav.hidden = [...new Set([...(s.nav.hidden || []), 'reports'])]; s.nav.v = 2; }
   if (!s.groups.some(g => g.id === 'transfers')) s.groups.push({ id: 'transfers', name: 'Transfers', type: 'transfer' });
   for (const c of DEFAULT_CATS) if (LOCKED.has(c.id) && !s.categories.some(x => x.id === c.id)) s.categories.push({ ...c });
   if (!s.categories.some(c => 'essential' in c)) for (const c of s.categories) c.essential = ESSENTIAL.has(c.id);
@@ -884,7 +901,7 @@ async function syncBank(manual) {
   if (!r.ok) { S.settings.bank = { ...S.settings.bank, lastError: r.message, lastErrorAt: new Date().toISOString() }; changed('settings'); if (manual) toast(r.message); return; }
   Bank.lastData = r.data; Bank.lastStart = start;
   const n = applyBankData(r.data, start);
-  if (manual || n.added || n.found) toast(n.found ? `Found ${n.found} bank account${n.found === 1 ? '' : 's'}. Match ${n.found === 1 ? 'it' : 'them'} under Accounts, in Bank sync.` : `Bank synced. ${n.added} new, ${n.updated} updated.`);
+  if (manual || n.added || n.found) toast(n.found ? `Found ${n.found} bank account${n.found === 1 ? '' : 's'}. Match ${n.found === 1 ? 'it' : 'them'} in Settings, under Bank sync.` : `Bank synced. ${n.added} new, ${n.updated} updated.`);
 }
 function maybeAutoSync() {
   if (S.phase !== 'ready' || !S.settings || !Bank.connected || Bank.busy || S.settings.sample || !S.settings.bank.autoSync) return;
@@ -1206,11 +1223,12 @@ function attention() {
   const rw = runway(); if (rw.ess !== null && rw.ess < 3) out.push({ sev: 'warn', icon: 'alert', text: `Emergency runway is ${months1(rw.ess)} months`, sub: 'Aim for 3 to 6 months of essential spending', href: '#reports-forecast' });
   if (S.settings.smoothing.enabled) { const sm = smoothingState(); if (sm.months !== null && sm.months < 3) out.push({ sev: 'warn', icon: 'alert', text: `Income buffer covers ${months1(Math.max(0, sm.months))} months`, sub: 'Below the 3-month safety line', href: '#budget' }); }
   const bk = S.settings.bank;
-  if (bk.lastError && Bank.connected) out.push({ sev: 'warn', icon: 'alert', text: 'Bank sync failed', sub: esc(bk.lastError), href: '#accounts' });
-  if ((bk.found || []).length && Bank.connected) out.push({ sev: 'info', icon: 'accounts', text: `${bk.found.length} bank account${bk.found.length === 1 ? '' : 's'} to match`, sub: 'Choose where each one goes', href: '#accounts' });
+  if (bk.lastError && Bank.connected) out.push({ sev: 'warn', icon: 'alert', text: 'Bank sync failed', sub: esc(bk.lastError), href: '#bank' });
+  if ((bk.found || []).length && Bank.connected) out.push({ sev: 'info', icon: 'accounts', text: `${bk.found.length} bank account${bk.found.length === 1 ? '' : 's'} to match`, sub: 'Choose where each one goes', href: '#bank' });
   const unc = (S.months[CUR] || []).filter(t => t.categoryId === 'uncat').length;
   if (unc) out.push({ sev: 'info', icon: 'tag', text: `${unc} uncategorized transaction${unc === 1 ? '' : 's'} this month`, sub: 'Sort them so budgets stay accurate', href: '#transactions', act: 'show-uncat' });
-  return out;
+  // Nothing about a section you chose to hide.
+  return out.filter(a => { const sec = secOfHref(a.href); return !sec || !secHidden(sec); });
 }
 
 /* ---------- charts ---------- */
@@ -1321,8 +1339,9 @@ function sparkline(values) {
 // Page heading: the tab's name, a button that explains the page, and the tab's sections.
 function head(title, eyebrow, actions) {
   const tab = TABS[S.route], label = tab ? tab.label : title, key = viewKey();
+  const list = tab ? tabSections(S.route) : []; if (S.sub && !list.includes(S.sub)) list.push(S.sub);
   const info = HELP[key] ? `<button class="icon-btn info-btn" data-act="help" data-k="${key}" aria-label="What this page is for" title="What this page is for">${ic('info')}</button>` : '';
-  const subs = tab && tab.subs ? `<nav class="subtabs" aria-label="${esc(label)} sections">${tab.subs.map(([id, l]) => `<a href="${hashFor(S.route, id)}"${S.sub === id ? ' aria-current="page"' : ''}>${l}</a>`).join('')}</nav>` : '';
+  const subs = list.length > 1 ? `<nav class="subtabs" aria-label="${esc(label)} sections">${list.map(id => `<a href="${hashFor(S.route, id)}"${S.sub === id ? ' aria-current="page"' : ''}>${SECTIONS[id].label}</a>`).join('')}</nav>` : '';
   return `<div class="page-head"><div>${eyebrow ? `<p class="eyebrow">${esc(eyebrow)}</p>` : ''}<div class="h1-row"><h1>${esc(label)}</h1>${info}</div></div>${actions ? `<div class="head-actions">${actions}</div>` : ''}</div>${subs}`;
 }
 const can = () => !S.readOnly;
@@ -1394,7 +1413,7 @@ function sampleBanner() {
   let h = updateBanner();
   if (Store.failed || Store.kind === 'memory') h = `<div class="banner warn" role="alert"><p><b>Keel cannot save your changes.</b> This device's storage is full or blocked. Anything since the last save is lost when you close Keel. Export a backup now, then free up space. Keel tries again after every change.</p><div class="acts"><button class="btn primary" data-act="export-json">Export a backup</button></div></div>` + h;
   if (S.readOnly) h += `<div class="banner warn"><p><b>View only.</b> Your access to this page does not allow changes, so edits will not save.</p></div>`;
-  if (S.settings && S.settings.sample && can() && (S.route === 'overview' || viewKey() === 'prefs-general')) {
+  if (S.settings && S.settings.sample && can() && (viewKey() === 'overview' || viewKey() === 'general')) {
     const confirming = S.confirm === 'clear-sample';
     h += `<div class="banner"><p><b>Sample data.</b> You are looking at a made-up household so you can see how everything works. Clear it when you are ready to build your own budget.</p><div class="acts">${confirming
       ? `<button class="btn quiet" data-act="cancel-confirm">Keep exploring</button><button class="btn danger" data-act="clear-sample">Yes, clear sample data</button>`
@@ -1405,41 +1424,70 @@ function sampleBanner() {
 
 /* ---------- views ---------- */
 const VIEWS = {};
-// Six tabs. Related pages sit together as sections of one tab, so the left side stays short.
+// Tabs hold sections. In Settings you can reorder tabs, and move, reorder or hide any section.
 const TABS = {
-  overview: { label: 'Overview', icon: 'overview', subs: null },
-  accounts: { label: 'Accounts', icon: 'accounts', subs: [['balances', 'Balances'], ['bank', 'Bank sync'], ['debt', 'Debt and rewards']] },
-  transactions: { label: 'Transactions', icon: 'transactions', subs: [['all', 'All transactions'], ['owed', 'Owed and shared']] },
-  budget: { label: 'Budget', icon: 'budget', subs: [['monthly', 'Monthly budget'], ['bills', 'Bills'], ['goals', 'Goals']] },
-  reports: { label: 'Reports', icon: 'reports', subs: [['cashflow', 'Cash flow'], ['forecast', 'Forecast']] },
-  prefs: { label: 'Settings', icon: 'gear', subs: [['general', 'General'], ['categories', 'Categories']] }
+  overview: { label: 'Overview', icon: 'overview' },
+  accounts: { label: 'Accounts', icon: 'accounts' },
+  transactions: { label: 'Transactions', icon: 'transactions' },
+  budget: { label: 'Budget', icon: 'budget' },
+  reports: { label: 'Reports', icon: 'reports' },
+  prefs: { label: 'Settings', icon: 'gear' }
 };
-const TAB_IDS = Object.keys(TABS), ALWAYS_SHOWN = new Set(['overview', 'prefs']);
-// Links and bookmarks from before the tabs were combined still land on the right section.
-const LEGACY = { 'cash-flow': ['reports', 'cashflow'], forecast: ['reports', 'forecast'], recurring: ['budget', 'bills'], goals: ['budget', 'goals'], 'settle-up': ['transactions', 'owed'], categories: ['prefs', 'categories'] };
-const viewKey = () => S.sub ? S.route + '-' + S.sub : S.route;
-const hashFor = (route, sub) => '#' + (sub ? route + '-' + sub : route);
+// fixed: always shown and never moved, so Overview and Settings > General can't be lost.
+const SECTIONS = {
+  overview: { label: 'Overview', tab: 'overview', fixed: true },
+  balances: { label: 'Balances', tab: 'accounts' },
+  debt: { label: 'Debt and rewards', tab: 'accounts' },
+  all: { label: 'All transactions', tab: 'transactions' },
+  owed: { label: 'Owed and shared', tab: 'transactions' },
+  combine: { label: 'Combine accounts', tab: 'transactions' },
+  monthly: { label: 'Monthly budget', tab: 'budget' },
+  review: { label: 'Monthly review', tab: 'budget' },
+  bills: { label: 'Bills', tab: 'budget' },
+  goals: { label: 'Goals', tab: 'budget' },
+  cashflow: { label: 'Cash flow', tab: 'reports' },
+  forecast: { label: 'Forecast', tab: 'reports' },
+  general: { label: 'General', tab: 'prefs', fixed: true },
+  layout: { label: 'Layout', tab: 'prefs', fixed: true },
+  bank: { label: 'Bank sync', tab: 'prefs' },
+  categories: { label: 'Categories', tab: 'prefs' }
+};
+const TAB_IDS = Object.keys(TABS), SEC_IDS = Object.keys(SECTIONS), ALWAYS_SHOWN = new Set(['overview', 'prefs']);
+const FOCUS_HIDE = ['debt', 'owed', 'forecast'];
+// Links and bookmarks from older versions still land on the right section.
+const LEGACY = { 'cash-flow': 'cashflow', recurring: 'bills', 'settle-up': 'owed' };
+const navCfg = () => (S.settings && S.settings.nav) || {};
+const placeOf = id => { const p = (navCfg().place || {})[id]; return SECTIONS[id].fixed || !TABS[p] ? SECTIONS[id].tab : p; };
+const secHidden = id => !SECTIONS[id].fixed && (navCfg().hiddenSections || []).includes(id);
+function secOrder() { const o = (navCfg().secOrder || []).filter(id => SECTIONS[id]); for (const id of SEC_IDS) if (!o.includes(id)) o.push(id); return o; }
+function tabSections(tab, all) { return secOrder().filter(id => placeOf(id) === tab && (all || !secHidden(id))); }
+const viewKey = () => S.sub || S.route;
+const hashFor = (tab, sec) => '#' + (sec && sec !== tab ? tab + '-' + sec : tab);
+function secOfHref(href) { const h = String(href || '').replace('#', ''), i = h.indexOf('-'), s2 = i < 0 ? h : h.slice(i + 1); return SECTIONS[s2] ? s2 : SECTIONS[h] ? h : LEGACY[h] || null; }
 function navOrder() {
-  const n = (S.settings && S.settings.nav) || {}, order = (n.order || []).filter(id => TABS[id]);
+  const order = (navCfg().order || []).filter(id => TABS[id]);
   for (const id of TAB_IDS) if (!order.includes(id)) order.push(id);
   return order;
 }
-function navShown() { const hidden = new Set(((S.settings && S.settings.nav) || {}).hidden || []); return navOrder().filter(id => ALWAYS_SHOWN.has(id) || !hidden.has(id) || id === S.route); }
+function navShown() { const hidden = new Set(navCfg().hidden || []); return navOrder().filter(id => id === S.route || ALWAYS_SHOWN.has(id) || (!hidden.has(id) && tabSections(id).length)); }
 // Plain-language help for each page: why it is useful, what it does, how to use it.
 const HELP = {
   overview: { title: 'Overview', why: 'One calm look at where you stand, so you do not have to open every page to know if something needs you.', what: 'Shows your net worth, what is safe to spend until payday, how this month is going against your budget, your emergency runway, and a short list of things that need attention.', how: ['Check it once or twice a week.', 'Start with Needs attention. Each item links to the page that fixes it.', 'Open Show the math under any number to see how Keel got it.'] },
-  'accounts-balances': { title: 'Balances', why: 'Your net worth is the single best measure of progress. Watching it month to month shows whether your money is growing.', what: 'Lists every account with its balance, groups them into cash, cards, investments and loans, and charts your net worth over time.', how: ['Add each account once with Add account.', 'Connected accounts update themselves. For the rest, press Update balance now and then.', 'Use the 6M, 1Y and All buttons to zoom the chart.'] },
-  'accounts-bank': { title: 'Bank sync', why: 'Typing in every purchase is the main reason people quit budgeting. Bank sync does the typing for you.', what: 'Connects to your banks through SimpleFIN, a read-only service, and pulls in balances and transactions about once a day. It can also treat checking and savings as one pot so moving money between them does not count as spending.', how: ['Create a SimpleFIN account and a setup token.', 'Paste the token here and press Connect.', 'Choose where each bank account goes, then Save and import.', 'Turn on Combine my cash if you move money between checking and savings.'] },
-  'accounts-debt': { title: 'Debt and rewards', why: 'Paying debts in the right order and using the right card are two of the easiest ways to keep more of your money.', what: 'Plans when each debt is paid off and the total interest, and compares your credit cards to show which one earns the most for each kind of purchase.', how: ['Edit each card and loan to add its interest rate and minimum payment.', 'Add an extra monthly amount to see how much sooner you are debt-free.', 'Add each card\'s reward rates to see what you missed in the last 90 days.'] },
-  'transactions-all': { title: 'Transactions', why: 'Budgets only work when every purchase has the right category. This is where you keep that tidy.', what: 'Lists every transaction with search and filters, lets you change categories in place, add transactions by hand, and import or export CSV files.', how: ['Change a category with the menu on each row.', 'Tick Always use this category in a transaction to create a rule for that merchant.', 'Press / to search and n to add a transaction.'] },
-  'transactions-owed': { title: 'Owed and shared', why: 'Money you are owed and costs you split are easy to forget, and forgetting them quietly costs you.', what: 'Tracks reimbursements from an employer, HSA or friend, and keeps a running balance of shared costs with a partner.', how: ['When you add or edit an expense, choose Someone pays me back or Split with your partner.', 'Match refund links the money when it arrives.', 'Record payment clears what you and your partner owe each other.'] },
-  'budget-monthly': { title: 'Monthly budget', why: 'A plan for each category turns vague worry into a clear number you can stay under.', what: 'Shows each category\'s limit, what you spent, and what is left, for any month. Limits carry forward until you change them.', how: ['Type a limit next to each category. Use /yr for costs you think of yearly.', 'Fill empty from averages starts you off with what you usually spend.', 'The rollover button carries leftover money into next month.', 'Large payments that cover several months can be spread so no month looks broken.'] },
-  'budget-bills': { title: 'Bills', why: 'Knowing what is due before it is due means fewer surprises and no late fees.', what: 'Lists recurring bills and paychecks, shows this month\'s schedule matched against real transactions, flags price increases and free trials, and spreads yearly costs into a monthly amount.', how: ['Add a bill with Add recurring, or press Add on anything under Looks recurring.', 'Add once-a-year costs under Big yearly costs and set aside the monthly amount shown.', 'Check Possible free trials so a trial does not turn into a charge you forgot.'] },
-  'budget-goals': { title: 'Goals', why: 'Saving for something specific is easier than saving in general, and a monthly number makes it doable.', what: 'Tracks savings goals, shows how far along each one is, and works out how much to save each month to finish on time.', how: ['Add a goal with a target amount and, if you like, a date.', 'Press Add money each time you set some aside.', 'The monthly amount updates as you go.'] },
-  'reports-cashflow': { title: 'Cash flow', why: 'Seeing money in against money out month by month tells you whether you are actually saving.', what: 'Charts income and expenses for each month, shows your savings rate, and breaks any month down by category and merchant.', how: ['Select a month in the chart or the buttons to see its breakdown.', 'Select a category to jump to those transactions.'] },
-  'reports-forecast': { title: 'Forecast', why: 'Big decisions feel safer when you can see where they leave your cash a year from now.', what: 'Projects your cash month by month from your paychecks, bills and usual spending, and lets you test a what-if such as a pay cut or a new car payment. Also shows how long your savings would last.', how: ['Read the projected cash line first.', 'Type a change into What-if to compare it against no change.', 'Reset clears the what-if. Nothing here changes your real budget.'] },
-  'prefs-general': { title: 'Settings', why: 'Keel works best when it fits the way you use it. This is where you shape it.', what: 'Checks for app updates, lets you reorder or hide tabs on the left, and handles exports, backups and deleting your data.', how: ['Use the arrows to reorder tabs and the switches to hide ones you never use.', 'Export a full backup now and then.', 'Restore a backup to move your data to another device.'] },
-  'prefs-categories': { title: 'Categories', why: 'Categories are the labels every number in Keel is built on. A layout that matches your life makes every page clearer.', what: 'Lets you add, rename, reorder and group categories, mark which ones are essential, set up spreading and yearly budgets, and manage rules that sort merchants automatically.', how: ['Use the arrows to reorder, and a category\'s edit button to move it to another group.', 'Mark categories you cannot cut as Essential so your emergency runway is accurate.', 'Add a rule so a merchant always lands in the right category.'] }
+  balances: { title: 'Balances', why: 'Your net worth is the single best measure of progress. Watching it month to month shows whether your money is growing.', what: 'Lists every account with its balance, groups them into cash, cards, investments and loans, and charts your net worth over time.', how: ['Add each account once with Add account.', 'Connected accounts update themselves. For the rest, press Update balance now and then.', 'Use the 6M, 1Y and All buttons to zoom the chart.'] },
+  bank: { title: 'Bank sync', why: 'Typing in every purchase is the main reason people quit budgeting. Bank sync does the typing for you.', what: 'Connects to your banks through SimpleFIN, a read-only service, and pulls in balances and transactions about once a day. ', how: ['Create a SimpleFIN account and a setup token.', 'Paste the token here and press Connect.', 'Choose where each bank account goes, then Save and import.', 'Keel then syncs on its own whenever it is open.'] },
+  layout: { title: 'Layout', why: 'Everyone uses a budget differently. Putting what you use up front, and hiding what you do not, keeps Keel quiet.', what: 'Lists every tab and the sections inside it. You can reorder tabs and sections, move a section to a different tab, and hide tabs or sections. Focus mode hides the advanced sections in one click.', how: ['Use the arrows to move a tab or section up or down.', 'Pick a tab in a section\'s menu to move it there.', 'Untick Show to hide something. Tick it again to bring it back.', 'Reset layout puts everything back the way it started.'] },
+  combine: { title: 'Combine accounts', why: 'Moving money from checking to savings is not spending, but it can look like it. Treating those accounts as one pot keeps your numbers honest.', what: 'Counts the accounts you pick as one pot of cash. Money moved between them drops out of spending, income and your transaction list, and Safe to spend uses the combined total.', how: ['Press Turn on.', 'Tick the accounts that belong in the pot.', 'Use See them to check which moves Keel found.'] },
+  review: { title: 'Monthly review', why: 'Two minutes at the start of each month is the habit that keeps a budget working. You learn from last month and set up this one.', what: 'Sums up last month: income, spending, what you saved, which categories went over and which had room to spare. Then it offers to carry your budget forward or raise the categories that went over.', how: ['Open it in the first days of a new month. Overview reminds you.', 'Read what went over and why.', 'Press Keep the same budget, or Raise what went over.'] },
+  debt: { title: 'Debt and rewards', why: 'Paying debts in the right order and using the right card are two of the easiest ways to keep more of your money.', what: 'Plans when each debt is paid off and the total interest, and compares your credit cards to show which one earns the most for each kind of purchase.', how: ['Edit each card and loan to add its interest rate and minimum payment.', 'Add an extra monthly amount to see how much sooner you are debt-free.', 'Add each card\'s reward rates to see what you missed in the last 90 days.'] },
+  all: { title: 'Transactions', why: 'Budgets only work when every purchase has the right category. This is where you keep that tidy.', what: 'Lists every transaction with search and filters, lets you change categories in place, add transactions by hand, and import or export CSV files.', how: ['Change a category with the menu on each row.', 'Tick Always use this category in a transaction to create a rule for that merchant.', 'Press / to search and n to add a transaction.'] },
+  owed: { title: 'Owed and shared', why: 'Money you are owed and costs you split are easy to forget, and forgetting them quietly costs you.', what: 'Tracks reimbursements from an employer, HSA or friend, and keeps a running balance of shared costs with a partner.', how: ['When you add or edit an expense, choose Someone pays me back or Split with your partner.', 'Match refund links the money when it arrives.', 'Record payment clears what you and your partner owe each other.'] },
+  monthly: { title: 'Monthly budget', why: 'A plan for each category turns vague worry into a clear number you can stay under.', what: 'Shows each category\'s limit, what you spent, and what is left, for any month. Limits carry forward until you change them.', how: ['Type a limit next to each category. Use /yr for costs you think of yearly.', 'Fill empty from averages starts you off with what you usually spend.', 'The rollover button carries leftover money into next month.', 'Large payments that cover several months can be spread so no month looks broken.'] },
+  bills: { title: 'Bills', why: 'Knowing what is due before it is due means fewer surprises and no late fees.', what: 'Lists recurring bills and paychecks, shows this month\'s schedule matched against real transactions, flags price increases and free trials, and spreads yearly costs into a monthly amount.', how: ['Add a bill with Add recurring, or press Add on anything under Looks recurring.', 'Add once-a-year costs under Big yearly costs and set aside the monthly amount shown.', 'Check Possible free trials so a trial does not turn into a charge you forgot.'] },
+  goals: { title: 'Goals', why: 'Saving for something specific is easier than saving in general, and a monthly number makes it doable.', what: 'Tracks savings goals, shows how far along each one is, and works out how much to save each month to finish on time.', how: ['Add a goal with a target amount and, if you like, a date.', 'Press Add money each time you set some aside.', 'The monthly amount updates as you go.'] },
+  cashflow: { title: 'Cash flow', why: 'Seeing money in against money out month by month tells you whether you are actually saving.', what: 'Charts income and expenses for each month, shows your savings rate, and breaks any month down by category and merchant.', how: ['Select a month in the chart or the buttons to see its breakdown.', 'Select a category to jump to those transactions.'] },
+  forecast: { title: 'Forecast', why: 'Big decisions feel safer when you can see where they leave your cash a year from now.', what: 'Projects your cash month by month from your paychecks, bills and usual spending, and lets you test a what-if such as a pay cut or a new car payment. Also shows how long your savings would last.', how: ['Read the projected cash line first.', 'Type a change into What-if to compare it against no change.', 'Reset clears the what-if. Nothing here changes your real budget.'] },
+  general: { title: 'Settings', why: 'Your data belongs to you. Here you keep Keel current and keep a copy of everything.', what: 'Checks for app updates, and handles exports, backups and deleting your data. Tabs and sections are arranged under Layout.', how: ['Press Check for updates if you want a new version now.', 'Export a full backup now and then.', 'Restore a backup to move your data to another device.'] },
+  categories: { title: 'Categories', why: 'Categories are the labels every number in Keel is built on. A layout that matches your life makes every page clearer.', what: 'Lets you add, rename, reorder and group categories, mark which ones are essential, set up spreading and yearly budgets, and manage rules that sort merchants automatically.', how: ['Use the arrows to reorder, and a category\'s edit button to move it to another group.', 'Mark categories you cannot cut as Essential so your emergency runway is accurate.', 'Add a rule so a merchant always lands in the right category.'] }
 };
 function helpBody(key) {
   const h = HELP[key]; if (!h) return '';
@@ -1479,7 +1527,7 @@ VIEWS.overview = () => {
     .concat(cardDues(TODAY, to14).map(({ d, a }) => ({ d, name: a.name + ' payment', amount: a.balance, sub: 'Card balance due' })))
     .sort((a, b) => a.d.localeCompare(b.d)).slice(0, 6);
   const upCard = `<div class="card"><div class="card-head"><h2>Next 14 days</h2><a class="card-link" href="#budget-bills">All bills</a></div><div class="card-body"><div class="rows">${up.length ? up.map(u => `<div class="row"><div class="date-chip"><span>${mShort(u.d.slice(0, 7))}</span><b>${+u.d.slice(8)}</b></div><div class="row-main"><div class="row-title">${esc(u.name)}</div><div class="row-sub">${u.d === TODAY ? 'Today' : 'In ' + daysBetween(TODAY, u.d) + ' days'} · ${esc(u.sub)}</div></div><span class="amt ${u.amount > 0 ? 'pos' : ''}">${u.amount > 0 ? signed(u.amount) : money(u.amount)}</span></div>`).join('') : `<div class="empty"><b>Nothing due</b>Add bills and paychecks on the Recurring page.</div>`}</div></div></div>`;
-  return `<div class="wrap">${head('Overview', dLong(TODAY))}${sampleBanner()}${tiles}<div class="grid g-2">${nwCard}${attCard}</div><div class="grid g-3">${budgetCard}${upCard}${recentCard}</div></div>`;
+  return `<div class="wrap">${head('Overview', dLong(TODAY))}${sampleBanner()}${reviewBanner()}${tiles}<div class="grid g-2">${nwCard}${attCard}</div><div class="grid g-3">${budgetCard}${upCard}${recentCard}</div></div>`;
 };
 
 VIEWS.accounts = () => {
@@ -1502,12 +1550,13 @@ VIEWS.accounts = () => {
     }).join('')}</div></div></div>`;
   }
   if (!accts.length) groups = `<div class="card"><div class="card-body"><div class="empty"><b>No accounts yet</b>Add your checking account first, then savings, cards, investments, and loans. Your net worth adds them up.</div><div style="display:flex;justify-content:center">${btn('add-account', 'Add account', 'primary', 'plus')}</div></div></div>`;
-  return `<div class="wrap">${head('Accounts', accts.length + ' account' + (accts.length === 1 ? '' : 's'), btn('add-account', 'Add account', 'primary', 'plus'))}${sampleBanner()}${Bank.supported() && !Bank.connected && accts.length ? `<div class="banner"><p>Tired of typing in purchases? <a href="#accounts-bank">Connect your bank</a> and Keel brings them in for you.</p></div>` : ''}
+  return `<div class="wrap">${head('Accounts', accts.length + ' account' + (accts.length === 1 ? '' : 's'), btn('add-account', 'Add account', 'primary', 'plus'))}${sampleBanner()}${Bank.supported() && !Bank.connected && accts.length && !secHidden('bank') ? `<div class="banner"><p>Tired of typing in purchases? <a href="#bank">Connect your bank</a> in Settings and Keel brings them in for you.</p></div>` : ''}
     <div class="tiles t3"><div class="tile"><span class="tile-label">Assets</span><span class="tile-value">${money(assets, true)}</span><span class="tile-sub">Cash, investments, property</span></div><div class="tile"><span class="tile-label">Debts</span><span class="tile-value">${money(debts, true)}</span><span class="tile-sub">Credit cards and loans</span></div><div class="tile"><span class="tile-label">Net worth</span><span class="tile-value">${money(assets - debts, true)}</span><span class="tile-sub">${deltaHtml(round2(netWorthAt(CUR) - netWorthAt(prevYm)))} since ${mShort(prevYm)}</span></div></div>
     <div class="card"><div class="card-head"><div><h2>Net worth over time</h2><p>Balances at the end of each month</p></div>${rangeSeg}</div><div class="card-body">${series.length > 1 ? chartSlot('ch-nw', { type: 'line', labels: series, lines: [{ name: 'Net worth', values: series.map(p => p.value) }], label: 'Net worth by month' }, 260) : `<div class="empty"><b>One month so far</b>Come back next month to see the trend. Each balance update adds a point.</div>`}</div></div>
     <div class="grid g-half" style="align-items:start">${groups}</div></div>`;
 };
-VIEWS['accounts-bank'] = () => `<div class="wrap">${head('Accounts', 'Bring in transactions on their own')}${sampleBanner()}${bankCard()}${poolCard()}</div>`;
+VIEWS.bank = () => `<div class="wrap">${head('Settings', 'Bring in transactions on their own')}${sampleBanner()}${bankCard()}</div>`;
+VIEWS.combine = () => `<div class="wrap">${head('Transactions', 'Treat cash accounts as one pot')}${sampleBanner()}${poolCard() || `<div class="card"><div class="card-body"><div class="empty"><b>Needs two cash accounts</b>Add checking and savings under Accounts, then come back to combine them.</div></div></div>`}</div>`;
 VIEWS['accounts-debt'] = () => `<div class="wrap">${head('Accounts', 'Pay less interest, earn more rewards')}${sampleBanner()}<div class="grid g-half" style="align-items:start">${payoffCard()}${rewardsCard()}</div></div>`;
 function bankCard() {
   const b = S.settings.bank;
@@ -1810,19 +1859,46 @@ function dataCard() {
 }
 function updatesCard() {
   const body = hasUpdates()
-    ? `<div class="row-line"><span class="note">You have Keel ${esc((S.update && S.update.current) || '')}. ${updateStatusText()}</span><button class="btn sm" data-act="update-check">Check for updates</button></div><p class="note">Keel checks on its own when it opens and every 6 hours.</p>`
+    ? `<div class="row-line"><span class="note">You have Keel ${esc((S.update && S.update.current) || '')}. ${updateStatusText()}</span><button class="btn sm" data-act="update-check">Check for updates</button></div><p class="note">Keel checks on its own when it opens and every 6 hours. To arrange tabs, open <a href="#prefs-layout">Layout</a>.</p>`
     : `<p class="note">${window.Capacitor ? 'New versions arrive when you rebuild the app from Xcode.' : inClaude() ? 'This page always runs the newest version of Keel. The Mac and Windows apps check for updates on their own.' : 'This version loads the newest files each time it opens.'}</p>`;
   return `<div class="card"><div class="card-head"><div><h2>App updates</h2><p>Keep Keel current without reinstalling</p></div></div><div class="card-body" style="display:flex;flex-direction:column;gap:8px">${body}</div></div>`;
 }
-function tabsCard() {
-  const order = navOrder(), hidden = new Set(S.settings.nav.hidden || []);
-  const mv = (id, dir, off) => can() ? `<button class="icon-btn" id="nav-move-${id}-${dir}" data-act="nav-move" data-id="${id}" data-dir="${dir}" aria-label="Move ${TABS[id].label} ${dir < 0 ? 'up' : 'down'}"${off ? ' disabled style="opacity:.3"' : ''}>${ic(dir < 0 ? 'up' : 'down')}</button>` : '';
-  return `<div class="card"><div class="card-head"><div><h2>Tabs</h2><p>Put the tabs you use most at the top. Hide the ones you never open.</p></div></div><div class="card-body"><div class="rows">${order.map((id, i) => `<div class="row"><div style="display:flex">${mv(id, -1, i === 0)}${mv(id, 1, i === order.length - 1)}</div><svg viewBox="0 0 24 24" aria-hidden="true" style="width:18px;height:18px;fill:none;stroke:var(--ink-2);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none">${ICON[TABS[id].icon]}</svg><div class="row-main"><div class="row-title">${TABS[id].label}</div>${TABS[id].subs ? `<div class="row-sub">${TABS[id].subs.map(x => x[1]).join(' · ')}</div>` : ''}</div>${ALWAYS_SHOWN.has(id) ? '<span class="note">Always shown</span>' : `<label class="switch"><input type="checkbox" id="nav-show-${id}" data-change="nav-show" data-id="${id}"${hidden.has(id) ? '' : ' checked'}${can() ? '' : ' disabled'}> Show</label>`}</div>`).join('')}</div></div></div>`;
+// Settings > General > Layout: tabs, and the sections inside each one.
+function layoutCard() {
+  const order = navOrder(), hiddenTabs = new Set(navCfg().hidden || []), focusOn = FOCUS_HIDE.every(secHidden), dis = can() ? '' : ' disabled';
+  const arrow = (act, id, dir, label, off) => can() ? `<button class="icon-btn" id="${act}-${id}-${dir}" data-act="${act}" data-id="${id}" data-dir="${dir}" aria-label="${label}"${off ? ' disabled style="opacity:.3"' : ''}>${ic(dir < 0 ? 'up' : 'down')}</button>` : '';
+  const secRow = (id, i, n) => { const sc = SECTIONS[id]; return `<div class="row lay-sec"><div style="display:flex">${arrow('sec-move', id, -1, 'Move ' + sc.label + ' up', i === 0)}${arrow('sec-move', id, 1, 'Move ' + sc.label + ' down', i === n - 1)}</div><div class="row-main"><div class="row-title" style="font-weight:500">${sc.label}</div></div>${sc.fixed ? '<span class="note">Always here</span>' : `<span class="lay-ctl"><select class="input lay-move" id="sec-place-${id}" data-change="sec-place" data-id="${id}" aria-label="Tab for ${sc.label}"${dis}>${order.map(t => `<option value="${t}"${placeOf(id) === t ? ' selected' : ''}>${TABS[t].label}</option>`).join('')}</select><label class="switch"><input type="checkbox" id="sec-show-${id}" data-change="sec-show" data-id="${id}"${secHidden(id) ? '' : ' checked'}${dis}> Show</label></span>`}</div>`; };
+  const tabsHtml = order.map((t, i) => { const secs = tabSections(t, true).filter(id => !SECTIONS[id].fixed); return `<div class="lay-tab"><div class="row"><div style="display:flex">${arrow('nav-move', t, -1, 'Move ' + TABS[t].label + ' up', i === 0)}${arrow('nav-move', t, 1, 'Move ' + TABS[t].label + ' down', i === order.length - 1)}</div><svg viewBox="0 0 24 24" aria-hidden="true" style="width:18px;height:18px;fill:none;stroke:var(--ink-2);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none">${ICON[TABS[t].icon]}</svg><div class="row-main"><div class="row-title">${TABS[t].label}</div>${!secs.length && !tabSections(t, true).length ? '<div class="row-sub">Empty. Move a section here to use it.</div>' : ''}</div>${ALWAYS_SHOWN.has(t) ? '<span class="note">Always shown</span>' : `<label class="switch"><input type="checkbox" id="nav-show-${t}" data-change="nav-show" data-id="${t}"${hiddenTabs.has(t) ? '' : ' checked'}${dis}> Show tab</label>`}</div>${secs.map((id, k) => secRow(id, k, secs.length)).join('')}</div>`; }).join('');
+  return `<div class="card"><div class="card-head"><div><h2>Layout</h2><p>Arrange the tabs on the left and the sections inside them. Move a section to another tab, or hide what you never use.</p></div></div><div class="card-body" style="display:flex;flex-direction:column;gap:12px">
+    <div class="banner${focusOn ? '' : ' plain'}"><p><b>Focus mode ${focusOn ? 'is on' : ''}</b>${focusOn ? '. Debt and rewards, Owed and shared, and Forecast are hidden.' : ' hides Debt and rewards, Owed and shared, and Forecast, for a simpler Keel.'}</p><div class="acts">${btn('focus-toggle', focusOn ? 'Show them again' : 'Turn on focus mode', focusOn ? 'sm' : 'sm primary', '')}${btn('layout-reset', 'Reset layout', 'sm quiet', '')}</div></div>
+    <div class="lay">${tabsHtml}</div></div></div>`;
 }
-VIEWS['prefs-general'] = () => `<div class="wrap">${head('Settings', 'App, tabs and your data')}${sampleBanner()}<div class="grid g-half" style="align-items:start"><div class="col">${updatesCard()}${tabsCard()}</div><div class="col">${dataCard()}</div></div></div>`;
+VIEWS['prefs-general'] = () => `<div class="wrap">${head('Settings', 'Updates and your data')}${sampleBanner()}<div class="grid g-half" style="align-items:start"><div class="col">${updatesCard()}</div><div class="col">${dataCard()}</div></div></div>`;
+VIEWS.layout = () => `<div class="wrap">${head('Settings', 'Make Keel fit how you use it')}<div style="max-width:760px">${layoutCard()}</div></div>`;
 // Each section of a tab, by the key viewKey() gives.
-Object.assign(VIEWS, { 'accounts-balances': VIEWS.accounts, 'transactions-all': VIEWS.transactions, 'transactions-owed': VIEWS['settle-up'], 'budget-monthly': VIEWS.budget, 'budget-bills': VIEWS.recurring, 'budget-goals': VIEWS.goals, 'reports-cashflow': VIEWS['cash-flow'], 'reports-forecast': VIEWS.forecast, 'prefs-categories': VIEWS.categories });
+Object.assign(VIEWS, { balances: VIEWS.accounts, debt: VIEWS['accounts-debt'], all: VIEWS.transactions, owed: VIEWS['settle-up'], monthly: VIEWS.budget, bills: VIEWS.recurring, cashflow: VIEWS['cash-flow'], general: VIEWS['prefs-general'] });
 
+VIEWS.review = () => {
+  const ym = addM(CUR, -1), st = budgetStats(ym), before = budgetStats(addM(ym, -1)), b = budgetFor(ym).map, done = S.settings.review.last === ym;
+  if (!S.months[ym]) return `<div class="wrap">${head('Budget', 'Looking back')}${sampleBanner()}<div class="card"><div class="card-body"><div class="empty"><b>Nothing to review yet</b>Your first review appears at the start of next month, once a full month of transactions is in.</div></div></div></div>`;
+  const rate = st.income > 0 ? Math.round(st.net / st.income * 100) : null;
+  const cats = S.settings.categories.filter(c => typeOf(c.id) === 'expense').map(c => ({ c, lim: (b[c.id] || 0) + carryFor(c, ym), spent: round2(-(st.byCat[c.id] || 0)) }));
+  const over = cats.filter(x => x.lim > 0 && x.spent - x.lim > 0.5).sort((a, z) => (z.spent - z.lim) - (a.spent - a.lim));
+  const room = cats.filter(x => x.lim > 0 && x.spent < x.lim * 0.75).sort((a, z) => (z.lim - z.spent) - (a.lim - a.spent)).slice(0, 4);
+  const none = cats.filter(x => !x.lim && x.spent > 20).sort((a, z) => z.spent - a.spent).slice(0, 4);
+  const rows = (list, fn) => list.length ? `<div class="rows">${list.map(fn).join('')}</div>` : '';
+  const overCard = `<div class="card"><div class="card-head"><div><h2>Went over</h2><p>${over.length ? 'Raise these, or plan to spend less' : 'Nothing went over. Nicely done.'}</p></div></div><div class="card-body">${rows(over, x => `<div class="row"><div class="row-main"><div class="row-title">${esc(x.c.name)}</div><div class="row-sub">${money(x.spent, true)} of ${money(x.lim, true)}</div></div><span class="amt neg">${money(x.spent - x.lim, true)} over</span></div>`) || '<div class="empty">Every category stayed within its budget.</div>'}</div></div>`;
+  const roomCard = room.length || none.length ? `<div class="card"><div class="card-head"><div><h2>Worth a look</h2><p>Budgets with room to spare, and spending with no budget</p></div></div><div class="card-body">${rows(room, x => `<div class="row"><div class="row-main"><div class="row-title">${esc(x.c.name)}</div><div class="row-sub">${money(x.spent, true)} of ${money(x.lim, true)}</div></div><span class="note">${money(x.lim - x.spent, true)} to spare</span></div>`)}${rows(none, x => `<div class="row"><div class="row-main"><div class="row-title">${esc(x.c.name)}</div><div class="row-sub">No budget set</div></div><span class="amt">${money(x.spent, true)} spent</span></div>`)}</div></div>` : '';
+  const next = `<div class="card"><div class="card-head"><div><h2>Set up ${mName(CUR)}</h2><p>${done ? 'Done for this month. You can still change anything under Monthly budget.' : 'Pick one. You can change any amount later.'}</p></div>${done ? `<span class="chip ok">${ic('check')}Reviewed</span>` : ''}</div><div class="card-body" style="display:flex;gap:8px;flex-wrap:wrap">${btn('review-keep', 'Keep the same budget', over.length ? '' : 'primary', '')}${over.length ? btn('review-adjust', `Raise the ${over.length} that went over`, 'primary', '') : ''}<a class="btn quiet" href="${hashFor(placeOf('monthly'), 'monthly')}">Adjust by hand</a></div></div>`;
+  return `<div class="wrap">${head('Budget', 'Looking back at ' + mLong(ym))}${sampleBanner()}
+    <div class="tiles"><div class="tile"><span class="tile-label">Income</span><span class="tile-value">${money(st.income, true)}</span><span class="tile-sub">${deltaHtml(round2(st.income - before.income))} vs ${mShort(addM(ym, -1))}</span></div><div class="tile"><span class="tile-label">Spending</span><span class="tile-value">${money(st.expense, true)}</span><span class="tile-sub">${deltaHtml(round2(before.expense - st.expense))} ${st.expense <= before.expense ? 'less' : 'more'} than ${mShort(addM(ym, -1))}</span></div><div class="tile"><span class="tile-label">Saved</span><span class="tile-value">${money(st.net, true)}</span><span class="tile-sub">${rate === null ? 'No income recorded' : `Savings rate ${rate}%`}</span></div><div class="tile"><span class="tile-label">Categories over</span><span class="tile-value">${over.length}</span><span class="tile-sub">of ${cats.filter(x => x.lim > 0).length} with a budget</span></div></div>
+    ${next}<div class="grid g-half" style="align-items:start">${overCard}${roomCard}</div></div>`;
+};
+function reviewBanner() {
+  const ym = addM(CUR, -1);
+  if (secHidden('review') || !S.months[ym] || S.settings.review.last === ym || S.settings.sample) return '';
+  return `<div class="banner plain"><p>Your <b>${mName(ym)}</b> review is ready. Two minutes to see how it went and set up ${mName(CUR)}.</p><div class="acts"><a class="btn sm primary" href="${hashFor(placeOf('review'), 'review')}">Start review</a></div></div>`;
+}
 function viewLoading() {
   return `<div class="wrap"><div class="loading"><div class="pulse"></div>${S.slow ? '<b style="color:var(--ink)">Your saved data is not reachable yet.</b><br>It will appear here as soon as it loads. Check your connection if this lasts.' : 'Loading your budget…'}</div></div>`;
 }
@@ -1861,15 +1937,18 @@ function renderNow() {
   if (fid) { const el = document.getElementById(fid); if (el) { el.focus({ preventScroll: true }); try { if (ss !== null) el.setSelectionRange(ss, se); } catch (e) {} } }
   drawCharts();
 }
-// #budget opens the section you used last; #budget-bills opens that section.
+// #budget opens the section you used last there. #budget-bills or #bills opens Bills in whichever tab it lives in now.
 function readHash() {
-  const h = location.hash.replace('#', '');
-  let route = 'overview', sub = null;
-  if (LEGACY[h]) [route, sub] = LEGACY[h];
-  else { const i = h.indexOf('-'), r = i < 0 ? h : h.slice(0, i); if (TABS[r]) { route = r; sub = i < 0 ? null : h.slice(i + 1); } }
-  const subs = TABS[route].subs;
-  if (subs) { if (!subs.some(x => x[0] === sub)) sub = S.ui.lastSub[route] || subs[0][0]; S.ui.lastSub[route] = sub; } else sub = null;
-  S.route = route; S.sub = sub;
+  const h = location.hash.replace('#', ''), k = h.indexOf('-'), t = k < 0 ? h : h.slice(0, k), rest = k < 0 ? null : h.slice(k + 1);
+  let tab = null, sec = null;
+  if (LEGACY[h]) sec = LEGACY[h];
+  else if (TABS[t]) { tab = t; sec = SECTIONS[rest] ? rest : null; }
+  else if (SECTIONS[h]) sec = h;
+  if (sec) tab = placeOf(sec);
+  if (!tab || !tabSections(tab, true).length) { tab = 'overview'; if (!sec || placeOf(sec) !== 'overview') sec = null; }
+  const list = tabSections(tab);
+  if (!sec) sec = list.includes(S.ui.lastSub[tab]) ? S.ui.lastSub[tab] : (list[0] || tabSections(tab, true)[0]);
+  S.ui.lastSub[tab] = sec; S.route = tab; S.sub = sec;
 }
 window.addEventListener('hashchange', () => { readHash(); S.confirm = null; render(); window.scrollTo(0, 0); });
 let toastT = null;
@@ -1952,6 +2031,10 @@ function renderModal(focus) {
       <label class="field"><span>Enter its budget</span><select class="input" name="period"><option value="monthly"${c.period === 'yearly' ? '' : ' selected'}>Per month</option><option value="yearly"${c.period === 'yearly' ? ' selected' : ''}>Per year</option></select><small>A yearly amount is split evenly across the 12 months.</small></label>
       <label class="check"><input type="checkbox" name="autoSpread"${c.autoSpread ? ' checked' : ''}> <span>Spread big payments over the months they cover. Paying $900 when the budget is $150 a month counts $150 in each of the next 6 months. Includes payments from the last 12 months.</span></label>
       ${m.data.cat ? '<small style="color:var(--muted)">Deleting moves its transactions to Uncategorized.</small>' : ''}`;
+  } else if (m.type === 'quick') {
+    title = 'Add'; submit = null;
+    const opt = (act, icon, label, sub) => `<button type="button" class="quick" data-act="${act}">${ic(icon)}<span><b>${label}</b><small>${sub}</small></span></button>`;
+    body = `<div class="quicks">${opt('add-tx', 'transactions', 'Transaction', 'Something you bought or were paid')}${opt('add-recurring', 'recurring', 'Bill or paycheck', 'Something that repeats')}${opt('add-goal', 'goals', 'Savings goal', 'Something you are saving for')}${opt('add-account', 'accounts', 'Account', 'Checking, savings, a card or a loan')}${sharedOn() ? opt('add-partner-tx', 'settle-up', 'Cost ' + esc(partner()) + ' paid', 'A shared cost they covered') : ''}</div><p class="note">Tip: press n anywhere to add a transaction.</p>`;
   } else if (m.type === 'help') {
     title = 'About ' + HELP[m.data.k].title; submit = null;
     body = helpBody(m.data.k);
@@ -2163,6 +2246,25 @@ document.addEventListener('click', async e => {
     case 'update-install': if (hasUpdates()) window.keelNative.updates.install(); break;
     case 'update-check': if (hasUpdates()) { S.update = { ...(S.update || {}), status: 'checking' }; render(); window.keelNative.updates.check(); } break;
     case 'help': { const k = el.dataset.k; if (HELP[k]) openModal('help', { k }); break; }
+    case 'quick-add': if (S.settings && can()) openModal('quick'); break;
+    case 'sec-move': {
+      const o = secOrder(), tab = placeOf(id), same = o.filter(x => placeOf(x) === tab), i = same.indexOf(id), j = i + (+el.dataset.dir);
+      if (i < 0 || j < 0 || j >= same.length) break;
+      const a = o.indexOf(same[i]), z = o.indexOf(same[j]); [o[a], o[z]] = [o[z], o[a]];
+      S.settings.nav = { ...S.settings.nav, secOrder: o }; changed('settings'); break;
+    }
+    case 'focus-toggle': {
+      const on = FOCUS_HIDE.every(secHidden), h = new Set(S.settings.nav.hiddenSections || []);
+      FOCUS_HIDE.forEach(x => on ? h.delete(x) : h.add(x)); S.settings.nav = { ...S.settings.nav, hiddenSections: [...h] }; changed('settings');
+      toast(on ? 'All sections are back.' : 'Focus mode is on. Turn it off here any time.'); break;
+    }
+    case 'layout-reset': S.settings.nav = { order: [], hidden: ['reports'], place: {}, hiddenSections: [], secOrder: [], v: 2 }; S.ui.lastSub = {}; changed('settings'); toast('Layout reset.'); break;
+    case 'review-keep': case 'review-adjust': {
+      const ym = addM(CUR, -1), next = { ...budgetFor(CUR).map }; let n = 0;
+      if (act === 'review-adjust') { const st = budgetStats(ym), b = budgetFor(ym).map; for (const c of S.settings.categories) { if (typeOf(c.id) !== 'expense') continue; const lim = (b[c.id] || 0) + carryFor(c, ym), sp = -(st.byCat[c.id] || 0); if (lim > 0 && sp - lim > 0.5) { next[c.id] = Math.ceil(sp / 5) * 5; n++; } } }
+      S.settings.budgets = { ...S.settings.budgets, [CUR]: next }; S.settings.review = { ...S.settings.review, last: ym }; changed('settings');
+      toast(n ? `Raised ${n} categor${n === 1 ? 'y' : 'ies'} for ${mName(CUR)}.` : `${mName(CUR)} keeps the same budget.`); break;
+    }
     case 'nav-move': {
       const arr = navOrder(), i = arr.indexOf(id), j = i + (+el.dataset.dir);
       if (i < 0 || j < 0 || j >= arr.length) break; [arr[i], arr[j]] = [arr[j], arr[i]]; S.settings.nav = { ...S.settings.nav, order: arr }; changed('settings'); break;
@@ -2254,6 +2356,8 @@ document.addEventListener('change', e => {
   if (k === 'budget') { const v = parseMoney(el.value), c = S.settings.categories.find(x => x.id === el.dataset.cat), amt = v === null ? 0 : Math.abs(v); setBudget(S.ui.budMonth, el.dataset.cat, c && c.period === 'yearly' ? amt / 12 : amt); return; }
   if (k === 'budget-period') { const c = S.settings.categories.find(x => x.id === el.dataset.cat); if (c) { c.period = el.value === 'yearly' ? 'yearly' : 'monthly'; const mo = budgetFor(S.ui.budMonth).map[c.id] || 0; changed('settings'); toast(c.period === 'yearly' ? `${c.name}: enter a yearly amount.${mo ? ' ' + moneyT(mo * 12, true) + ' a year is ' + moneyT(mo, true) + ' a month.' : ''}` : `${c.name}: enter a monthly amount.`); } return; }
   if (k === 'payoff-extra') { const v = parseMoney(el.value); S.settings.payoff = { ...S.settings.payoff, extra: Math.max(0, Math.abs(v || 0)) }; changed('settings'); return; }
+  if (k === 'sec-place') { S.settings.nav = { ...S.settings.nav, place: { ...(S.settings.nav.place || {}), [el.dataset.id]: el.value } }; changed('settings'); toast(`${SECTIONS[el.dataset.id].label} is now under ${TABS[el.value].label}.`); return; }
+  if (k === 'sec-show') { const h = new Set(S.settings.nav.hiddenSections || []); if (el.checked) h.delete(el.dataset.id); else h.add(el.dataset.id); S.settings.nav = { ...S.settings.nav, hiddenSections: [...h] }; changed('settings'); return; }
   if (k === 'nav-show') { const h = new Set(S.settings.nav.hidden || []); if (el.checked) h.delete(el.dataset.id); else h.add(el.dataset.id); S.settings.nav = { ...S.settings.nav, hidden: [...h] }; changed('settings'); return; }
   if (k === 'bank-auto') { S.settings.bank = { ...S.settings.bank, autoSync: el.checked }; changed('settings'); return; }
   if (k === 'pool-acct') { const ids = new Set(poolChosen()); if (el.checked) ids.add(el.value); else ids.delete(el.value); if (!ids.size) { el.checked = true; toast('Keep at least one account in the pot.'); return; } S.settings.pool = { ...S.settings.pool, ids: [...ids] }; changed('settings'); return; }
@@ -2304,7 +2408,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (S.modal || S.phase !== 'ready' || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
-  if (e.key === '/') { e.preventDefault(); if (viewKey() !== 'transactions-all') { S.route = 'transactions'; S.sub = 'all'; S.ui.lastSub.transactions = 'all'; history.pushState(null, '', '#transactions-all'); render(); } const q = document.getElementById('f-q'); if (q) q.focus(); }
+  if (e.key === '/') { e.preventDefault(); if (viewKey() !== 'all') { S.route = placeOf('all'); S.sub = 'all'; S.ui.lastSub[S.route] = 'all'; history.pushState(null, '', hashFor(S.route, 'all')); render(); } const q = document.getElementById('f-q'); if (q) q.focus(); }
   else if (e.key === 'n' && can()) { e.preventDefault(); openModal('tx'); }
 });
 document.addEventListener('submit', e => {

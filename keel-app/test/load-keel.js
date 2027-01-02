@@ -4,7 +4,7 @@ const fs = require('fs'), path = require('path'), vm = require('vm');
 
 const EXPORTS = ['S', 'Store', 'Bank', 'reindex', 'defaultSettings', 'normalizeSettings', 'eff', 'monthStats', 'budgetStats', 'buildSpread',
   'carryFor', 'occurrences', 'simulatePayoff', 'parseCSV', 'parseAnyDate', 'guessDayFirst', 'parseMoney', 'csvCell', 'addM', 'applyBankData',
-  'sfinDecodeToken', 'syncBank', 'sampleBanner', 'insertTx', 'withUndo', 'undoDelete', 'removeTx', 'changed', 'readHash', 'navShown', 'viewKey', 'TABS', 'HELP', 'VIEWS'];
+  'sfinDecodeToken', 'syncBank', 'sampleBanner', 'insertTx', 'withUndo', 'undoDelete', 'removeTx', 'changed', 'readHash', 'navShown', 'viewKey', 'TABS', 'HELP', 'VIEWS', 'SECTIONS', 'tabSections', 'placeOf', 'normalizeSettings', 'defaultSettings'];
 
 function element() {
   const el = { innerHTML: '', textContent: '', dataset: {}, style: {}, classList: { add() {}, remove() {}, toggle() {} },

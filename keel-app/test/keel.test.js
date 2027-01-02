@@ -170,30 +170,49 @@ test('undo brings back a delete, but never overwrites a later change', () => {
   assert.deepEqual(plain(k.S.months['2026-06'].map(t => t.id)), ['c', 'b']);
 });
 
-test('tabs: old links land on the right section, and each tab remembers its last section', () => {
+test('layout: old links land on the right section, and each tab remembers its last section', () => {
   const k = loadKeel();
-  const go = h => { k.location.hash = h; k.readHash(); return k.viewKey(); };
-  assert.equal(go('#recurring'), 'budget-bills');
-  assert.equal(go('#settle-up'), 'transactions-owed');
-  assert.equal(go('#cash-flow'), 'reports-cashflow');
-  assert.equal(go('#categories'), 'prefs-categories');
-  assert.equal(go('#nonsense'), 'overview');
-  assert.equal(go('#budget-goals'), 'budget-goals');
-  assert.equal(go('#budget'), 'budget-goals', 'returns to the last section used');
-  assert.equal(go('#budget-nope'), 'budget-goals', 'an unknown section falls back');
+  const go = h => { k.location.hash = h; k.readHash(); return k.S.route + '/' + k.viewKey(); };
+  assert.equal(go('#recurring'), 'budget/bills');
+  assert.equal(go('#settle-up'), 'transactions/owed');
+  assert.equal(go('#cash-flow'), 'reports/cashflow');
+  assert.equal(go('#categories'), 'prefs/categories');
+  assert.equal(go('#accounts-bank'), 'prefs/bank', 'bank sync now lives in Settings');
+  assert.equal(go('#nonsense'), 'overview/overview');
+  assert.equal(go('#budget-goals'), 'budget/goals');
+  assert.equal(go('#budget'), 'budget/goals', 'returns to the last section used');
+  assert.equal(go('#budget-nope'), 'budget/goals', 'an unknown section falls back');
 });
 
-test('tabs: every section has a page and help text, and hidden tabs leave the nav', () => {
+test('layout: every section has a page and help text', () => {
   const k = loadKeel();
-  for (const [id, t] of Object.entries(k.TABS)) for (const key of t.subs ? t.subs.map(s => id + '-' + s[0]) : [id]) {
-    assert.equal(typeof k.VIEWS[key], 'function', 'page for ' + key);
-    assert.ok(k.HELP[key] && k.HELP[key].how.length, 'help for ' + key);
+  for (const id of Object.keys(k.SECTIONS)) {
+    assert.equal(typeof k.VIEWS[id], 'function', 'page for ' + id);
+    assert.ok(k.HELP[id] && k.HELP[id].how.length, 'help for ' + id);
   }
+});
+
+test('layout: sections move between tabs, hide, and reorder; tabs hide and reorder', () => {
+  const k = loadKeel();
   k.S.settings = k.normalizeSettings(k.defaultSettings());
-  k.S.settings.nav = { order: ['budget'], hidden: ['reports', 'prefs'] };
-  const shown = k.navShown();
-  assert.equal(shown[0], 'budget', 'custom order comes first');
-  assert.ok(!shown.includes('reports'), 'hidden tab is gone');
-  assert.ok(shown.includes('prefs'), 'Settings can never be hidden');
-  assert.equal(shown.length, 5);
+  assert.ok(!k.navShown().includes('reports'), 'Reports starts hidden');
+  assert.equal(k.navShown().length, 5);
+  const nav = k.S.settings.nav;
+  nav.place = { combine: 'accounts', general: 'budget' };
+  assert.equal(k.placeOf('combine'), 'accounts', 'a section moves');
+  assert.equal(k.placeOf('general'), 'prefs', 'General never leaves Settings');
+  nav.hiddenSections = ['owed', 'general'];
+  assert.deepEqual([...k.tabSections('transactions')], ['all']);
+  assert.ok(k.tabSections('prefs').includes('general'), 'General cannot be hidden');
+  nav.secOrder = ['goals', 'bills'];
+  assert.deepEqual([...k.tabSections('budget')].slice(0, 2), ['goals', 'bills']);
+  nav.hidden = ['reports', 'prefs']; nav.order = ['budget'];
+  assert.equal(k.navShown()[0], 'budget', 'custom tab order');
+  assert.ok(k.navShown().includes('prefs'), 'Settings can never be hidden');
+  nav.place = { cashflow: 'budget', forecast: 'budget' }; nav.hidden = [];
+  assert.ok(!k.navShown().includes('reports'), 'an empty tab leaves the nav');
+  k.location.hash = '#forecast'; k.readHash();
+  assert.equal(k.S.route + '/' + k.viewKey(), 'budget/forecast', 'links follow a moved section');
+  const again = k.normalizeSettings(JSON.parse(JSON.stringify(k.S.settings)));
+  assert.ok(!again.nav.hidden.includes('reports'), 'bringing Reports back sticks after reload');
 });

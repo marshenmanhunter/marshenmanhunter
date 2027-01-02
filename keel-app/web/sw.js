@@ -1,5 +1,5 @@
 // Offline support for the web install. Serves the app shell from cache, then refreshes it. tools/build-web.js sets the name.
-const CACHE = 'keel-57566e37b3';
+const CACHE = 'keel-8e49690b64';
 const SHELL = ['./', 'index.html', 'sample.js', 'manifest.webmanifest', 'fonts/fonts.css',
   'fonts/public-sans-latin-400-normal.woff2', 'fonts/public-sans-latin-500-normal.woff2', 'fonts/public-sans-latin-600-normal.woff2', 'fonts/public-sans-latin-700-normal.woff2',
   'fonts/schibsted-grotesk-latin-500-normal.woff2', 'fonts/schibsted-grotesk-latin-600-normal.woff2', 'fonts/schibsted-grotesk-latin-700-normal.woff2', 'fonts/schibsted-grotesk-latin-800-normal.woff2',

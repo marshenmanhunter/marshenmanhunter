@@ -9,17 +9,20 @@ to move it to another device.
 
 ## Finding your way around
 
-Six tabs on the left, each with a few sections along the top:
+Tabs on the left, each with a few sections along the top:
 
-- **Overview**: where you stand, and anything that needs you.
-- **Accounts**: Balances, Bank sync, Debt and rewards.
-- **Transactions**: All transactions, Owed and shared.
-- **Budget**: Monthly budget, Bills, Goals.
-- **Reports**: Cash flow, Forecast.
-- **Settings**: General (updates, tab order, your data) and Categories.
+- **Overview**: where you stand, and anything that needs you. The + at the top adds anything.
+- **Accounts**: Balances, Debt and rewards.
+- **Transactions**: All transactions, Owed and shared, Combine accounts.
+- **Budget**: Monthly budget, Monthly review, Bills, Goals.
+- **Reports**: Cash flow, Forecast. Hidden at first; turn it on in Layout.
+- **Settings**: General (updates and your data), Layout, Bank sync, Categories.
 
 The ⓘ button next to each page's title explains what the page is for and how to use it.
-In **Settings → General → Tabs** you can reorder tabs and hide the ones you never use.
+
+In **Settings → Layout** you can reorder tabs and sections, move any section to another tab,
+and hide tabs or sections. **Focus mode** hides Debt and rewards, Owed and shared, and Forecast
+in one click. **Reset layout** puts everything back.
 
 ## Bank sync
 
@@ -29,7 +32,7 @@ It works in the Mac, Windows, iPhone and web versions. The Claude page cannot re
 so it has no bank sync.
 
 1. Create a SimpleFIN account, link your banks, and create a setup token.
-2. In Keel, open **Accounts → Bank sync**, paste the token under **Connect your bank**, and press **Connect**.
+2. In Keel, open **Settings → Bank sync**, paste the token under **Connect your bank**, and press **Connect**.
 3. Choose where each bank account goes, then **Save and import**. Keel brings in up to 45 days of history.
 
 After that Keel syncs on its own when it is open, at most every 4 hours, and **Sync now** pulls on demand.

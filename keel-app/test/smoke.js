@@ -25,14 +25,16 @@ app.on('web-contents-created', (e, wc) => {
           for (const sub of [...document.querySelectorAll('.subtabs a')].map(x => x.hash)) { location.hash = sub; await wait(120); out.pages[sub] = document.getElementById('main').innerText.length; }
         }
         out.help = !!document.querySelector('[data-act=help]');
+        document.getElementById('add-btn').click(); await wait(150); out.quick = document.querySelectorAll('.quick').length; document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
         await document.fonts.ready; out.fonts = [...document.fonts].filter(f => f.status === 'loaded').length;
         out.saved = !!localStorage.getItem('keel-budget-v1'); return out; })()`);
       console.log(JSON.stringify(seen));
       if (!seen.bridge) problems.push('the desktop bridge is missing');
       if (!seen.saved) problems.push('nothing was saved');
       if (!seen.fonts) problems.push('fonts did not load');
-      if (Object.keys(seen.pages).length < 13) problems.push('pages are missing');
+      if (Object.keys(seen.pages).length < 15) problems.push('pages are missing');
       if (!seen.help) problems.push('the page help button is missing');
+      if ((seen.quick || 0) < 4) problems.push('the add button did not open its menu');
       for (const [p, n] of Object.entries(seen.pages)) if (n < 100) problems.push('page is empty: ' + p);
       finish();
     } catch (err) { finish(err); }
