@@ -4,8 +4,22 @@ A private budgeting app for Mac, Windows and iPhone. Accounts, budgets, cash flo
 reimbursements, shared costs with a partner, recurring bills, goals and debt payoff.
 
 Your data stays on your device. Nothing is sent anywhere. Each install keeps its own data, so use
-**Categories → Your data → Everything (JSON backup)** to save a copy, and **Restore from a JSON backup**
+**Settings → General → Your data → Everything (JSON backup)** to save a copy, and **Restore from a JSON backup**
 to move it to another device.
+
+## Finding your way around
+
+Six tabs on the left, each with a few sections along the top:
+
+- **Overview**: where you stand, and anything that needs you.
+- **Accounts**: Balances, Bank sync, Debt and rewards.
+- **Transactions**: All transactions, Owed and shared.
+- **Budget**: Monthly budget, Bills, Goals.
+- **Reports**: Cash flow, Forecast.
+- **Settings**: General (updates, tab order, your data) and Categories.
+
+The ⓘ button next to each page's title explains what the page is for and how to use it.
+In **Settings → General → Tabs** you can reorder tabs and hide the ones you never use.
 
 ## Bank sync
 
@@ -15,7 +29,7 @@ It works in the Mac, Windows, iPhone and web versions. The Claude page cannot re
 so it has no bank sync.
 
 1. Create a SimpleFIN account, link your banks, and create a setup token.
-2. In Keel, open **Accounts**, paste the token under **Connect your bank**, and press **Connect**.
+2. In Keel, open **Accounts → Bank sync**, paste the token under **Connect your bank**, and press **Connect**.
 3. Choose where each bank account goes, then **Save and import**. Keel brings in up to 45 days of history.
 
 After that Keel syncs on its own when it is open, at most every 4 hours, and **Sync now** pulls on demand.
@@ -37,7 +51,7 @@ After you install 2.3.0 or later, Keel checks for new versions when it opens and
 - Mac: a banner says a new version is out and opens the download. Install it over the old one.
   Updating silently on Mac requires a paid Apple Developer ID, so this step stays manual.
 - The portable Windows exe works like the Mac: it tells you, then you download.
-- Categories, Your data shows your version and has a Check for updates button.
+- Settings → General → App updates shows your version and has a Check for updates button.
 
 To publish a release: change `version` in `package.json`, update `release-notes.md` and commit. Then open
 the repository's Actions tab, choose **Release Keel → Run workflow** on your branch, or push a tag named

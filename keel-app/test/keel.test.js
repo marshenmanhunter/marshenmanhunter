@@ -169,3 +169,31 @@ test('undo brings back a delete, but never overwrites a later change', () => {
   del('a'); k.insertTx(tx('2026-06-12', -9, 'coffee', { id: 'c' })); k.changed('m-2026-06'); k.undoDelete();
   assert.deepEqual(plain(k.S.months['2026-06'].map(t => t.id)), ['c', 'b']);
 });
+
+test('tabs: old links land on the right section, and each tab remembers its last section', () => {
+  const k = loadKeel();
+  const go = h => { k.location.hash = h; k.readHash(); return k.viewKey(); };
+  assert.equal(go('#recurring'), 'budget-bills');
+  assert.equal(go('#settle-up'), 'transactions-owed');
+  assert.equal(go('#cash-flow'), 'reports-cashflow');
+  assert.equal(go('#categories'), 'prefs-categories');
+  assert.equal(go('#nonsense'), 'overview');
+  assert.equal(go('#budget-goals'), 'budget-goals');
+  assert.equal(go('#budget'), 'budget-goals', 'returns to the last section used');
+  assert.equal(go('#budget-nope'), 'budget-goals', 'an unknown section falls back');
+});
+
+test('tabs: every section has a page and help text, and hidden tabs leave the nav', () => {
+  const k = loadKeel();
+  for (const [id, t] of Object.entries(k.TABS)) for (const key of t.subs ? t.subs.map(s => id + '-' + s[0]) : [id]) {
+    assert.equal(typeof k.VIEWS[key], 'function', 'page for ' + key);
+    assert.ok(k.HELP[key] && k.HELP[key].how.length, 'help for ' + key);
+  }
+  k.S.settings = k.normalizeSettings(k.defaultSettings());
+  k.S.settings.nav = { order: ['budget'], hidden: ['reports', 'prefs'] };
+  const shown = k.navShown();
+  assert.equal(shown[0], 'budget', 'custom order comes first');
+  assert.ok(!shown.includes('reports'), 'hidden tab is gone');
+  assert.ok(shown.includes('prefs'), 'Settings can never be hidden');
+  assert.equal(shown.length, 5);
+});

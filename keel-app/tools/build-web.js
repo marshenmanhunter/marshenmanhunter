@@ -29,7 +29,7 @@ if (/fonts\.googleapis/.test(page)) throw new Error('build-web: Google Fonts lin
 // 2. Save-status text for a standalone install.
 replaceOnce(
   "local: ['local', 'Saved in this browser only. Open it inside Claude to save to your account.']",
-  "local: ['local', (window.keelNative ? 'Saved on this computer.' : (window.Capacitor ? 'Saved on this device.' : 'Saved in this browser.')) + ' Export a backup from Categories now and then.']",
+  "local: ['local', (window.keelNative ? 'Saved on this computer.' : (window.Capacitor ? 'Saved on this device.' : 'Saved in this browser.')) + ' Export a backup from Settings now and then.']",
   'status text'
 );
 

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' capacitor:; script-src 'self' capacitor: 'sha256-s9I9AvGhfNqzcj5CSLY4XVg072KI7JNKvM9lLm3fDJY=' 'sha256-SFPs6UnEDBKeeb0FShOchhdYq3yh3YWgu6D14dpRmjQ='; style-src 'self' capacitor: 'unsafe-inline'; img-src 'self' capacitor: data:; connect-src 'self' capacitor: https://*.simplefin.org; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' capacitor:; script-src 'self' capacitor: 'sha256-EkBDvaC1NGI85SadsA17wBv6MS98oCbuqwhPp6gWG64=' 'sha256-SFPs6UnEDBKeeb0FShOchhdYq3yh3YWgu6D14dpRmjQ='; style-src 'self' capacitor: 'unsafe-inline'; img-src 'self' capacitor: data:; connect-src 'self' capacitor: https://*.simplefin.org; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Keel Budget</title>
 <meta name="theme-color" content="#1E5A44">
@@ -208,6 +208,20 @@ textarea.input{height:auto;padding:8px 10px;resize:vertical}
 .chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap;background:var(--sunken);color:var(--ink-2)}
 .chip svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 .chip.ok{background:var(--accent-soft);color:var(--accent)}
+.chip.calm{background:transparent;color:var(--muted);padding-left:0;font-weight:500}
+.h1-row{display:flex;align-items:center;gap:6px}
+.info-btn{color:var(--muted)}
+.info-btn svg{width:18px;height:18px}
+.subtabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-top:-6px;overflow-x:auto;scrollbar-width:none}
+.subtabs::-webkit-scrollbar{display:none}
+.subtabs a{padding:8px 12px;color:var(--ink-2);text-decoration:none;font-weight:500;font-size:13.5px;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}
+.subtabs a:hover{color:var(--ink)}
+.subtabs a[aria-current="page"]{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+.help h3{font-size:13px;margin:4px 0 2px;color:var(--ink)}
+.help p,.help li{font-size:14px;color:var(--ink-2);line-height:1.55}
+.help ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px}
+.switch{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-2)}
+.switch input{accent-color:var(--accent);width:16px;height:16px}
 .chip.warn{background:var(--warn-bg);color:var(--warn)}
 .chip.crit{background:var(--crit-bg);color:var(--crit)}
 .chips{display:inline-flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -512,6 +526,7 @@ const ICON = {
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 7.8h.01"/>',
   eye: '<path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
   eyeoff: '<path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/><path d="M4 4l16 16"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M4.2 6.2l2.1 2.1M17.7 15.7l2.1 2.1M2.5 12h3M18.5 12h3M4.2 17.8l2.1-2.1M17.7 8.3l2.1-2.1"/>', reports: '<path d="M5 20v-8M12 20V5M19 20v-5M3 20.5h18"/>',
   roll: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/>', tag: '<path d="M3 12.5V4h8.5L21 13.5 13.5 21z"/>', copy: '<path d="M9 9h11v11H9zM5 15H4V4h11v1"/>'
 };
 const ic = (name, extra) => `<svg viewBox="0 0 24 24" aria-hidden="true"${extra || ''}>${ICON[name]}</svg>`;
@@ -546,12 +561,12 @@ const CADENCE = { weekly: 'Weekly', biweekly: 'Every 2 weeks', monthly: 'Monthly
 const PER_MONTH = { weekly: 52 / 12, biweekly: 26 / 12, monthly: 1, yearly: 1 / 12 };
 function defaultSettings() {
   return { v: 2, sample: false, currency: 'USD', groups: structuredClone(DEFAULT_GROUPS), categories: structuredClone(DEFAULT_CATS), accounts: [], budgets: {}, goals: [], recurring: [], rules: [],
-    household: { enabled: false, partnerName: '', split: 50 }, smoothing: { enabled: false, startBuffer: 0, window: 12, start: null }, trials: {}, payoff: { strategy: 'avalanche', extra: 0 }, pool: { enabled: false, ids: null }, bank: { autoSync: true, lastSync: null, links: {}, found: [], messages: [], lastError: null } };
+    household: { enabled: false, partnerName: '', split: 50 }, smoothing: { enabled: false, startBuffer: 0, window: 12, start: null }, trials: {}, payoff: { strategy: 'avalanche', extra: 0 }, pool: { enabled: false, ids: null }, nav: { order: [], hidden: [] }, bank: { autoSync: true, lastSync: null, links: {}, found: [], messages: [], lastError: null } };
 }
 function normalizeSettings(s) {
   const d = defaultSettings();
   for (const k of Object.keys(d)) if (s[k] == null) s[k] = d[k];
-  for (const k of ['household', 'smoothing', 'payoff', 'pool', 'bank']) s[k] = { ...d[k], ...s[k] };
+  for (const k of ['household', 'smoothing', 'payoff', 'pool', 'bank', 'nav']) s[k] = { ...d[k], ...s[k] };
   if (!s.groups.some(g => g.id === 'transfers')) s.groups.push({ id: 'transfers', name: 'Transfers', type: 'transfer' });
   for (const c of DEFAULT_CATS) if (LOCKED.has(c.id) && !s.categories.some(x => x.id === c.id)) s.categories.push({ ...c });
   if (!s.categories.some(c => 'essential' in c)) for (const c of s.categories) c.essential = ESSENTIAL.has(c.id);
@@ -561,8 +576,8 @@ function normalizeSettings(s) {
 
 /* ---------- state ---------- */
 const S = {
-  phase: 'loading', settings: null, months: {}, route: 'overview', readOnly: false, slow: false, modal: null, confirm: null, hide: false,
-  ui: { q: '', fMonth: 'all', fAcct: 'all', fCat: 'all', fStatus: 'all', limit: 150, budMonth: CUR, cfMonth: CUR, cfRange: 6, nwRange: 12,
+  phase: 'loading', settings: null, months: {}, route: 'overview', sub: null, readOnly: false, slow: false, modal: null, confirm: null, hide: false,
+  ui: { lastSub: {}, q: '', fMonth: 'all', fAcct: 'all', fCat: 'all', fStatus: 'all', limit: 150, budMonth: CUR, cfMonth: CUR, cfRange: 6, nwRange: 12,
     fc: { months: 12, incPct: 0, extra: 0, oneAmt: 0, oneMonth: addM(CUR, 2) } }
 };
 try { S.hide = localStorage.getItem('keel-hide') === '1'; } catch (e) {}
@@ -724,7 +739,7 @@ async function boot() {
 }
 function renderStatus() {
   const el = document.getElementById('save-status');
-  const m = { db: ['', 'Saved privately to your Claude account. Only you can see it.'], local: ['local', (window.keelNative ? 'Saved on this computer.' : (window.Capacitor ? 'Saved on this device.' : 'Saved in this browser.')) + ' Export a backup from Categories now and then.'], memory: ['none', 'Not saved. Changes clear when you close this tab.'], failed: ['none', 'Not saving. Your latest changes are at risk.'] }[Store.failed ? 'failed' : Store.kind] || ['', 'Connecting…'];
+  const m = { db: ['', 'Saved privately to your Claude account. Only you can see it.'], local: ['local', (window.keelNative ? 'Saved on this computer.' : (window.Capacitor ? 'Saved on this device.' : 'Saved in this browser.')) + ' Export a backup from Settings now and then.'], memory: ['none', 'Not saved. Changes clear when you close this tab.'], failed: ['none', 'Not saving. Your latest changes are at risk.'] }[Store.failed ? 'failed' : Store.kind] || ['', 'Connecting…'];
   el.innerHTML = `<span class="dot ${m[0]}"></span><span>${m[1]}</span>`;
 }
 function applyHide() {
@@ -884,7 +899,7 @@ async function syncBank(manual) {
   if (!r.ok) { S.settings.bank = { ...S.settings.bank, lastError: r.message, lastErrorAt: new Date().toISOString() }; changed('settings'); if (manual) toast(r.message); return; }
   Bank.lastData = r.data; Bank.lastStart = start;
   const n = applyBankData(r.data, start);
-  if (manual || n.added || n.found) toast(n.found ? `Found ${n.found} bank account${n.found === 1 ? '' : 's'}. Match ${n.found === 1 ? 'it' : 'them'} on the Accounts page.` : `Bank synced. ${n.added} new, ${n.updated} updated.`);
+  if (manual || n.added || n.found) toast(n.found ? `Found ${n.found} bank account${n.found === 1 ? '' : 's'}. Match ${n.found === 1 ? 'it' : 'them'} under Accounts, in Bank sync.` : `Bank synced. ${n.added} new, ${n.updated} updated.`);
 }
 function maybeAutoSync() {
   if (S.phase !== 'ready' || !S.settings || !Bank.connected || Bank.busy || S.settings.sample || !S.settings.bank.autoSync) return;
@@ -1198,12 +1213,12 @@ function attention() {
   const out = [], st = budgetStats(CUR), b = budgetFor(CUR).map;
   const over = S.settings.categories.filter(c => { if (typeOf(c.id) !== 'expense') return false; const lim = (b[c.id] || 0) + carryFor(c, CUR); return lim > 0 && -(st.byCat[c.id] || 0) - lim > 0.5; });
   if (over.length) out.push({ sev: 'crit', icon: 'alert', text: `${over.length} ${over.length === 1 ? 'category is' : 'categories are'} over budget`, sub: esc(over.slice(0, 3).map(c => c.name).join(', ')), href: '#budget' });
-  for (const x of trials().filter(x => !x.paidSince && x.left <= 3)) out.push({ sev: 'warn', icon: 'clock', text: `${esc(x.t.merchant)} trial ${x.left < 0 ? 'may have turned paid' : x.left === 0 ? 'turns paid today' : 'turns paid in ' + x.left + ' day' + (x.left === 1 ? '' : 's')}`, sub: 'Cancel before ' + dShort(x.converts) + ' if you do not want it', href: '#recurring' });
+  for (const x of trials().filter(x => !x.paidSince && x.left <= 3)) out.push({ sev: 'warn', icon: 'clock', text: `${esc(x.t.merchant)} trial ${x.left < 0 ? 'may have turned paid' : x.left === 0 ? 'turns paid today' : 'turns paid in ' + x.left + ' day' + (x.left === 1 ? '' : 's')}`, sub: 'Cancel before ' + dShort(x.converts) + ' if you do not want it', href: '#budget-bills' });
   const late = pendingReimbs().filter(t => daysBetween(t.reimb.since || t.date, TODAY) >= 30);
-  if (late.length) out.push({ sev: 'warn', icon: 'clock', text: `${late.length} reimbursement${late.length === 1 ? '' : 's'} unpaid for 30+ days`, sub: money(sum(late, t => t.reimb.amount)) + ' from ' + esc([...new Set(late.map(t => t.reimb.from))].join(', ')), href: '#settle-up' });
-  for (const p of priceChanges()) out.push({ sev: 'warn', icon: 'up', text: `${esc(p.r.name)} went up ${money(p.to - p.from)}`, sub: `${money(p.from)} to ${money(p.to)} on ${dShort(p.date)}`, href: '#recurring' });
-  const lg = ledger(); if (lg && Math.abs(lg.bal) >= 1) out.push({ sev: 'info', icon: 'settle-up', text: lg.bal > 0 ? `${esc(partner())} owes you ${money(lg.bal)}` : `You owe ${esc(partner())} ${money(-lg.bal)}`, sub: 'From shared costs', href: '#settle-up' });
-  const rw = runway(); if (rw.ess !== null && rw.ess < 3) out.push({ sev: 'warn', icon: 'alert', text: `Emergency runway is ${months1(rw.ess)} months`, sub: 'Aim for 3 to 6 months of essential spending', href: '#forecast' });
+  if (late.length) out.push({ sev: 'warn', icon: 'clock', text: `${late.length} reimbursement${late.length === 1 ? '' : 's'} unpaid for 30+ days`, sub: money(sum(late, t => t.reimb.amount)) + ' from ' + esc([...new Set(late.map(t => t.reimb.from))].join(', ')), href: '#transactions-owed' });
+  for (const p of priceChanges()) out.push({ sev: 'warn', icon: 'up', text: `${esc(p.r.name)} went up ${money(p.to - p.from)}`, sub: `${money(p.from)} to ${money(p.to)} on ${dShort(p.date)}`, href: '#budget-bills' });
+  const lg = ledger(); if (lg && Math.abs(lg.bal) >= 1) out.push({ sev: 'info', icon: 'settle-up', text: lg.bal > 0 ? `${esc(partner())} owes you ${money(lg.bal)}` : `You owe ${esc(partner())} ${money(-lg.bal)}`, sub: 'From shared costs', href: '#transactions-owed' });
+  const rw = runway(); if (rw.ess !== null && rw.ess < 3) out.push({ sev: 'warn', icon: 'alert', text: `Emergency runway is ${months1(rw.ess)} months`, sub: 'Aim for 3 to 6 months of essential spending', href: '#reports-forecast' });
   if (S.settings.smoothing.enabled) { const sm = smoothingState(); if (sm.months !== null && sm.months < 3) out.push({ sev: 'warn', icon: 'alert', text: `Income buffer covers ${months1(Math.max(0, sm.months))} months`, sub: 'Below the 3-month safety line', href: '#budget' }); }
   const bk = S.settings.bank;
   if (bk.lastError && Bank.connected) out.push({ sev: 'warn', icon: 'alert', text: 'Bank sync failed', sub: esc(bk.lastError), href: '#accounts' });
@@ -1318,8 +1333,12 @@ function sparkline(values) {
 }
 
 /* ---------- shared view pieces ---------- */
+// Page heading: the tab's name, a button that explains the page, and the tab's sections.
 function head(title, eyebrow, actions) {
-  return `<div class="page-head"><div>${eyebrow ? `<p class="eyebrow">${esc(eyebrow)}</p>` : ''}<h1>${esc(title)}</h1></div>${actions ? `<div class="head-actions">${actions}</div>` : ''}</div>`;
+  const tab = TABS[S.route], label = tab ? tab.label : title, key = viewKey();
+  const info = HELP[key] ? `<button class="icon-btn info-btn" data-act="help" data-k="${key}" aria-label="What this page is for" title="What this page is for">${ic('info')}</button>` : '';
+  const subs = tab && tab.subs ? `<nav class="subtabs" aria-label="${esc(label)} sections">${tab.subs.map(([id, l]) => `<a href="${hashFor(S.route, id)}"${S.sub === id ? ' aria-current="page"' : ''}>${l}</a>`).join('')}</nav>` : '';
+  return `<div class="page-head"><div>${eyebrow ? `<p class="eyebrow">${esc(eyebrow)}</p>` : ''}<div class="h1-row"><h1>${esc(label)}</h1>${info}</div></div>${actions ? `<div class="head-actions">${actions}</div>` : ''}</div>${subs}`;
 }
 const can = () => !S.readOnly;
 const btn = (act, label, cls, icon, attrs) => can() ? `<button class="btn ${cls || ''}" data-act="${act}"${attrs || ''}>${icon ? ic(icon) : ''}${label}</button>` : '';
@@ -1339,9 +1358,9 @@ function meterHtml(spent, budget, forceCls) {
 function statusChip(spent, budget) {
   if (budget <= 0) return spent > 0 ? `<span class="chip warn">${ic('alert')}No budget</span>` : '';
   if (spent - budget > 0.5) return `<span class="chip crit">${ic('alert')}Over ${money(spent - budget, true)}</span>`;
-  if (budget - spent < 0.5) return `<span class="chip">${ic('check')}Fully spent</span>`;
+  if (budget - spent < 0.5) return `<span class="chip calm">Fully spent</span>`;
   if (spent >= budget * 0.9) return `<span class="chip warn">${ic('alert')}${money(budget - spent, true)} left</span>`;
-  return `<span class="chip ok">${ic('check')}${money(budget - spent, true)} left</span>`;
+  return `<span class="chip calm">${money(budget - spent, true)} left</span>`;
 }
 function catOptions(sel) {
   let h = '';
@@ -1390,7 +1409,7 @@ function sampleBanner() {
   let h = updateBanner();
   if (Store.failed || Store.kind === 'memory') h = `<div class="banner warn" role="alert"><p><b>Keel cannot save your changes.</b> This device's storage is full or blocked. Anything since the last save is lost when you close Keel. Export a backup now, then free up space. Keel tries again after every change.</p><div class="acts"><button class="btn primary" data-act="export-json">Export a backup</button></div></div>` + h;
   if (S.readOnly) h += `<div class="banner warn"><p><b>View only.</b> Your access to this page does not allow changes, so edits will not save.</p></div>`;
-  if (S.settings && S.settings.sample && can()) {
+  if (S.settings && S.settings.sample && can() && (S.route === 'overview' || viewKey() === 'prefs-general')) {
     const confirming = S.confirm === 'clear-sample';
     h += `<div class="banner"><p><b>Sample data.</b> You are looking at a made-up household so you can see how everything works. Clear it when you are ready to build your own budget.</p><div class="acts">${confirming
       ? `<button class="btn quiet" data-act="cancel-confirm">Keep exploring</button><button class="btn danger" data-act="clear-sample">Yes, clear sample data</button>`
@@ -1401,7 +1420,47 @@ function sampleBanner() {
 
 /* ---------- views ---------- */
 const VIEWS = {};
-const NAV = [['overview', 'Overview'], ['accounts', 'Accounts'], ['transactions', 'Transactions'], ['cash-flow', 'Cash flow'], ['forecast', 'Forecast'], ['budget', 'Budget'], ['recurring', 'Recurring'], ['goals', 'Goals'], ['settle-up', 'Settle up'], ['categories', 'Categories']];
+// Six tabs. Related pages sit together as sections of one tab, so the left side stays short.
+const TABS = {
+  overview: { label: 'Overview', icon: 'overview', subs: null },
+  accounts: { label: 'Accounts', icon: 'accounts', subs: [['balances', 'Balances'], ['bank', 'Bank sync'], ['debt', 'Debt and rewards']] },
+  transactions: { label: 'Transactions', icon: 'transactions', subs: [['all', 'All transactions'], ['owed', 'Owed and shared']] },
+  budget: { label: 'Budget', icon: 'budget', subs: [['monthly', 'Monthly budget'], ['bills', 'Bills'], ['goals', 'Goals']] },
+  reports: { label: 'Reports', icon: 'reports', subs: [['cashflow', 'Cash flow'], ['forecast', 'Forecast']] },
+  prefs: { label: 'Settings', icon: 'gear', subs: [['general', 'General'], ['categories', 'Categories']] }
+};
+const TAB_IDS = Object.keys(TABS), ALWAYS_SHOWN = new Set(['overview', 'prefs']);
+// Links and bookmarks from before the tabs were combined still land on the right section.
+const LEGACY = { 'cash-flow': ['reports', 'cashflow'], forecast: ['reports', 'forecast'], recurring: ['budget', 'bills'], goals: ['budget', 'goals'], 'settle-up': ['transactions', 'owed'], categories: ['prefs', 'categories'] };
+const viewKey = () => S.sub ? S.route + '-' + S.sub : S.route;
+const hashFor = (route, sub) => '#' + (sub ? route + '-' + sub : route);
+function navOrder() {
+  const n = (S.settings && S.settings.nav) || {}, order = (n.order || []).filter(id => TABS[id]);
+  for (const id of TAB_IDS) if (!order.includes(id)) order.push(id);
+  return order;
+}
+function navShown() { const hidden = new Set(((S.settings && S.settings.nav) || {}).hidden || []); return navOrder().filter(id => ALWAYS_SHOWN.has(id) || !hidden.has(id) || id === S.route); }
+// Plain-language help for each page: why it is useful, what it does, how to use it.
+const HELP = {
+  overview: { title: 'Overview', why: 'One calm look at where you stand, so you do not have to open every page to know if something needs you.', what: 'Shows your net worth, what is safe to spend until payday, how this month is going against your budget, your emergency runway, and a short list of things that need attention.', how: ['Check it once or twice a week.', 'Start with Needs attention. Each item links to the page that fixes it.', 'Open Show the math under any number to see how Keel got it.'] },
+  'accounts-balances': { title: 'Balances', why: 'Your net worth is the single best measure of progress. Watching it month to month shows whether your money is growing.', what: 'Lists every account with its balance, groups them into cash, cards, investments and loans, and charts your net worth over time.', how: ['Add each account once with Add account.', 'Connected accounts update themselves. For the rest, press Update balance now and then.', 'Use the 6M, 1Y and All buttons to zoom the chart.'] },
+  'accounts-bank': { title: 'Bank sync', why: 'Typing in every purchase is the main reason people quit budgeting. Bank sync does the typing for you.', what: 'Connects to your banks through SimpleFIN, a read-only service, and pulls in balances and transactions about once a day. It can also treat checking and savings as one pot so moving money between them does not count as spending.', how: ['Create a SimpleFIN account and a setup token.', 'Paste the token here and press Connect.', 'Choose where each bank account goes, then Save and import.', 'Turn on Combine my cash if you move money between checking and savings.'] },
+  'accounts-debt': { title: 'Debt and rewards', why: 'Paying debts in the right order and using the right card are two of the easiest ways to keep more of your money.', what: 'Plans when each debt is paid off and the total interest, and compares your credit cards to show which one earns the most for each kind of purchase.', how: ['Edit each card and loan to add its interest rate and minimum payment.', 'Add an extra monthly amount to see how much sooner you are debt-free.', 'Add each card\'s reward rates to see what you missed in the last 90 days.'] },
+  'transactions-all': { title: 'Transactions', why: 'Budgets only work when every purchase has the right category. This is where you keep that tidy.', what: 'Lists every transaction with search and filters, lets you change categories in place, add transactions by hand, and import or export CSV files.', how: ['Change a category with the menu on each row.', 'Tick Always use this category in a transaction to create a rule for that merchant.', 'Press / to search and n to add a transaction.'] },
+  'transactions-owed': { title: 'Owed and shared', why: 'Money you are owed and costs you split are easy to forget, and forgetting them quietly costs you.', what: 'Tracks reimbursements from an employer, HSA or friend, and keeps a running balance of shared costs with a partner.', how: ['When you add or edit an expense, choose Someone pays me back or Split with your partner.', 'Match refund links the money when it arrives.', 'Record payment clears what you and your partner owe each other.'] },
+  'budget-monthly': { title: 'Monthly budget', why: 'A plan for each category turns vague worry into a clear number you can stay under.', what: 'Shows each category\'s limit, what you spent, and what is left, for any month. Limits carry forward until you change them.', how: ['Type a limit next to each category. Use /yr for costs you think of yearly.', 'Fill empty from averages starts you off with what you usually spend.', 'The rollover button carries leftover money into next month.', 'Large payments that cover several months can be spread so no month looks broken.'] },
+  'budget-bills': { title: 'Bills', why: 'Knowing what is due before it is due means fewer surprises and no late fees.', what: 'Lists recurring bills and paychecks, shows this month\'s schedule matched against real transactions, flags price increases and free trials, and spreads yearly costs into a monthly amount.', how: ['Add a bill with Add recurring, or press Add on anything under Looks recurring.', 'Add once-a-year costs under Big yearly costs and set aside the monthly amount shown.', 'Check Possible free trials so a trial does not turn into a charge you forgot.'] },
+  'budget-goals': { title: 'Goals', why: 'Saving for something specific is easier than saving in general, and a monthly number makes it doable.', what: 'Tracks savings goals, shows how far along each one is, and works out how much to save each month to finish on time.', how: ['Add a goal with a target amount and, if you like, a date.', 'Press Add money each time you set some aside.', 'The monthly amount updates as you go.'] },
+  'reports-cashflow': { title: 'Cash flow', why: 'Seeing money in against money out month by month tells you whether you are actually saving.', what: 'Charts income and expenses for each month, shows your savings rate, and breaks any month down by category and merchant.', how: ['Select a month in the chart or the buttons to see its breakdown.', 'Select a category to jump to those transactions.'] },
+  'reports-forecast': { title: 'Forecast', why: 'Big decisions feel safer when you can see where they leave your cash a year from now.', what: 'Projects your cash month by month from your paychecks, bills and usual spending, and lets you test a what-if such as a pay cut or a new car payment. Also shows how long your savings would last.', how: ['Read the projected cash line first.', 'Type a change into What-if to compare it against no change.', 'Reset clears the what-if. Nothing here changes your real budget.'] },
+  'prefs-general': { title: 'Settings', why: 'Keel works best when it fits the way you use it. This is where you shape it.', what: 'Checks for app updates, lets you reorder or hide tabs on the left, and handles exports, backups and deleting your data.', how: ['Use the arrows to reorder tabs and the switches to hide ones you never use.', 'Export a full backup now and then.', 'Restore a backup to move your data to another device.'] },
+  'prefs-categories': { title: 'Categories', why: 'Categories are the labels every number in Keel is built on. A layout that matches your life makes every page clearer.', what: 'Lets you add, rename, reorder and group categories, mark which ones are essential, set up spreading and yearly budgets, and manage rules that sort merchants automatically.', how: ['Use the arrows to reorder, and a category\'s edit button to move it to another group.', 'Mark categories you cannot cut as Essential so your emergency runway is accurate.', 'Add a rule so a merchant always lands in the right category.'] }
+};
+function helpBody(key) {
+  const h = HELP[key]; if (!h) return '';
+  return `<div class="help"><h3>Why it is useful</h3><p>${h.why}</p><h3>What it does</h3><p>${h.what}</p><h3>How to use it</h3><ol>${h.how.map(s => `<li>${s}</li>`).join('')}</ol></div>`;
+}
+
 
 VIEWS.overview = () => {
   const st = budgetStats(CUR), prevYm = addM(CUR, -1);
@@ -1414,7 +1473,7 @@ VIEWS.overview = () => {
   const stsExplain = explain([[pooled() ? `Combined cash (${IX.pool.size} accounts)` : 'Cash in checking', money(sts.cash)], ['Credit card balances', money(-sts.owed)], [`Bills due before ${dShort(sts.until)} (${sts.bills.length})`, money(-sts.billTotal)], ['Goal savings for this month', money(-sts.goals)], ['Safe to spend', money(sts.value), true]],
     sts.hasPay ? `Counts until your next expected income on ${dShort(sts.until)}. Shared bills count in full because you pay them up front.` : 'No recurring income is set, so this counts to the end of the month.');
   const rwExplain = explain([['Cash and savings', money(rw.liquid)], ['Essential spending per month', money(rw.av.ess)], ['All spending per month', money(rw.av.total)], ['Months at essential level', rw.ess === null ? '–' : months1(rw.ess), true]],
-    `Spending is your average over the last ${rw.av.n || 0} full months. Mark which categories are essential on the Categories page.`);
+    `Spending is your average over the last ${rw.av.n || 0} full months. Mark which categories are essential in Settings, under Categories.`);
   const tiles = `<div class="tiles">
     <div class="tile"><span class="tile-label">Net worth</span><div class="tile-row"><span class="tile-value">${money(nw, true)}</span>${sparkline(series.slice(-6).map(p => p.value))}</div><span class="tile-sub">${deltaHtml(round2(nw - nwPrev))} since ${mShort(prevYm)}${series.length > 2 ? `. Line shows ${Math.min(6, series.length)} months` : ''}</span></div>
     <div class="tile"><span class="tile-label">Safe to spend</span><span class="tile-value"${sts.value < 0 ? ' style="color:var(--neg)"' : ''}>${money(sts.value, true)}</span><span class="tile-sub">${pooled() ? 'From all your cash accounts, until ' : 'Until '}${dShort(sts.until)}, after bills, cards and goals</span>${stsExplain}</div>
@@ -1426,7 +1485,7 @@ VIEWS.overview = () => {
   const topCats = expCats.map(c => ({ c, b: (bmap[c.id] || 0) + carryFor(c, CUR), s: round2(-(st.byCat[c.id] || 0)) })).filter(x => x.b > 0 || x.s > 0).sort((a, b) => (b.s / (b.b || 1)) - (a.s / (a.b || 1))).slice(0, 5);
   const budgetCard = `<div class="card"><div class="card-head"><div><h2>Budget in ${mName(CUR)}</h2><p>Closest to their limit</p></div><a class="card-link" href="#budget">Open budget</a></div><div class="card-body"><div class="rows">${topCats.length ? topCats.map(x => `
     <div class="row stack"><div class="row-line" style="flex-wrap:nowrap"><span style="display:flex;align-items:center;gap:8px;min-width:0"><span class="row-title">${esc(x.c.name)}</span>${statusChip(x.s, x.b)}</span><span class="amt">${money(x.s, true)} <span class="muted">of ${money(x.b, true)}</span></span></div>${meterHtml(x.s, x.b)}</div>`).join('')
-    : `<div class="empty"><b>No budget yet</b>Set monthly limits on the Budget page.</div>`}</div></div></div>`;
+    : `<div class="empty"><b>No budget yet</b>Set monthly limits under Budget.</div>`}</div></div></div>`;
   const nwCard = `<div class="card fill"><div class="card-head"><div><h2>Net worth</h2><p>Assets minus debts at the end of each month</p></div><a class="card-link" href="#accounts">See accounts</a></div><div class="card-body">${series.length > 1 ? chartSlot('ch-nw-dash', { type: 'line', labels: series, lines: [{ name: 'Net worth', values: series.map(p => p.value) }], label: 'Net worth by month' }, 'fill') : `<div class="empty"><b>${money(nw, true)} today</b>This chart fills in month by month as your balances change.</div>`}</div></div>`;
   const recent = IX.all.filter(t => !IX.internal.has(t.id)).slice(0, 6);
   const recentCard = `<div class="card"><div class="card-head"><h2>Recent transactions</h2><a class="card-link" href="#transactions">See all</a></div><div class="card-body"><div class="rows">${recent.length ? recent.map(t => `<div class="row"><div class="row-main">${txRow(t, true)}</div>${amtHtml(t)}</div>`).join('') : `<div class="empty"><b>No transactions yet</b>Add one or import a CSV from your bank.</div>`}</div></div></div>`;
@@ -1434,7 +1493,7 @@ VIEWS.overview = () => {
   const up = S.settings.recurring.flatMap(r => occurrences(r, TODAY, to14).map(d => ({ d, name: r.name, amount: r.amount, sub: catName(r.categoryId) })))
     .concat(cardDues(TODAY, to14).map(({ d, a }) => ({ d, name: a.name + ' payment', amount: a.balance, sub: 'Card balance due' })))
     .sort((a, b) => a.d.localeCompare(b.d)).slice(0, 6);
-  const upCard = `<div class="card"><div class="card-head"><h2>Next 14 days</h2><a class="card-link" href="#recurring">Recurring</a></div><div class="card-body"><div class="rows">${up.length ? up.map(u => `<div class="row"><div class="date-chip"><span>${mShort(u.d.slice(0, 7))}</span><b>${+u.d.slice(8)}</b></div><div class="row-main"><div class="row-title">${esc(u.name)}</div><div class="row-sub">${u.d === TODAY ? 'Today' : 'In ' + daysBetween(TODAY, u.d) + ' days'} · ${esc(u.sub)}</div></div><span class="amt ${u.amount > 0 ? 'pos' : ''}">${u.amount > 0 ? signed(u.amount) : money(u.amount)}</span></div>`).join('') : `<div class="empty"><b>Nothing due</b>Add bills and paychecks on the Recurring page.</div>`}</div></div></div>`;
+  const upCard = `<div class="card"><div class="card-head"><h2>Next 14 days</h2><a class="card-link" href="#budget-bills">All bills</a></div><div class="card-body"><div class="rows">${up.length ? up.map(u => `<div class="row"><div class="date-chip"><span>${mShort(u.d.slice(0, 7))}</span><b>${+u.d.slice(8)}</b></div><div class="row-main"><div class="row-title">${esc(u.name)}</div><div class="row-sub">${u.d === TODAY ? 'Today' : 'In ' + daysBetween(TODAY, u.d) + ' days'} · ${esc(u.sub)}</div></div><span class="amt ${u.amount > 0 ? 'pos' : ''}">${u.amount > 0 ? signed(u.amount) : money(u.amount)}</span></div>`).join('') : `<div class="empty"><b>Nothing due</b>Add bills and paychecks on the Recurring page.</div>`}</div></div></div>`;
   return `<div class="wrap">${head('Overview', dLong(TODAY))}${sampleBanner()}${tiles}<div class="grid g-2">${nwCard}${attCard}</div><div class="grid g-3">${budgetCard}${upCard}${recentCard}</div></div>`;
 };
 
@@ -1458,21 +1517,20 @@ VIEWS.accounts = () => {
     }).join('')}</div></div></div>`;
   }
   if (!accts.length) groups = `<div class="card"><div class="card-body"><div class="empty"><b>No accounts yet</b>Add your checking account first, then savings, cards, investments, and loans. Your net worth adds them up.</div><div style="display:flex;justify-content:center">${btn('add-account', 'Add account', 'primary', 'plus')}</div></div></div>`;
-  return `<div class="wrap">${head('Accounts', accts.length + ' account' + (accts.length === 1 ? '' : 's'), btn('add-account', 'Add account', 'primary', 'plus'))}${sampleBanner()}
+  return `<div class="wrap">${head('Accounts', accts.length + ' account' + (accts.length === 1 ? '' : 's'), btn('add-account', 'Add account', 'primary', 'plus'))}${sampleBanner()}${Bank.supported() && !Bank.connected && accts.length ? `<div class="banner"><p>Tired of typing in purchases? <a href="#accounts-bank">Connect your bank</a> and Keel brings them in for you.</p></div>` : ''}
     <div class="tiles t3"><div class="tile"><span class="tile-label">Assets</span><span class="tile-value">${money(assets, true)}</span><span class="tile-sub">Cash, investments, property</span></div><div class="tile"><span class="tile-label">Debts</span><span class="tile-value">${money(debts, true)}</span><span class="tile-sub">Credit cards and loans</span></div><div class="tile"><span class="tile-label">Net worth</span><span class="tile-value">${money(assets - debts, true)}</span><span class="tile-sub">${deltaHtml(round2(netWorthAt(CUR) - netWorthAt(prevYm)))} since ${mShort(prevYm)}</span></div></div>
     <div class="card"><div class="card-head"><div><h2>Net worth over time</h2><p>Balances at the end of each month</p></div>${rangeSeg}</div><div class="card-body">${series.length > 1 ? chartSlot('ch-nw', { type: 'line', labels: series, lines: [{ name: 'Net worth', values: series.map(p => p.value) }], label: 'Net worth by month' }, 260) : `<div class="empty"><b>One month so far</b>Come back next month to see the trend. Each balance update adds a point.</div>`}</div></div>
-    ${bankCard()}
-    ${poolCard()}
-    <div class="grid g-half" style="align-items:start">${groups}</div>
-    <div class="grid g-half" style="align-items:start">${rewardsCard()}${payoffCard()}</div></div>`;
+    <div class="grid g-half" style="align-items:start">${groups}</div></div>`;
 };
+VIEWS['accounts-bank'] = () => `<div class="wrap">${head('Accounts', 'Bring in transactions on their own')}${sampleBanner()}${bankCard()}${poolCard()}</div>`;
+VIEWS['accounts-debt'] = () => `<div class="wrap">${head('Accounts', 'Pay less interest, earn more rewards')}${sampleBanner()}<div class="grid g-half" style="align-items:start">${payoffCard()}${rewardsCard()}</div></div>`;
 function bankCard() {
   const b = S.settings.bank;
   if (!Bank.supported()) return `<div class="card"><div class="card-head"><div><h2>Automatic bank sync</h2><p>Pull in balances and transactions from your banks every day through SimpleFIN.</p></div></div><div class="card-body"><p class="note">Bank sync runs in the Keel apps for Mac, Windows and iPhone, and in the web version. This Claude page is not allowed to contact outside services, so it cannot connect to your bank.</p></div></div>`;
   if (!Bank.connected) {
     const blocked = S.settings.sample;
     return `<div class="card"><div class="card-head"><div><h2>Connect your bank</h2><p>Keel reads balances and transactions through SimpleFIN Bridge. It cannot move money, and Keel never sees your bank password.</p></div></div><div class="card-body" style="display:flex;flex-direction:column;gap:12px">
-      ${blocked ? `<div class="banner warn"><p><b>Clear the sample data first</b> so your real accounts do not mix with the made-up household. Use the banner at the top of this page.</p></div>` : ''}
+      ${blocked ? `<div class="banner warn"><p><b>Clear the sample data first</b> so your real accounts do not mix with the made-up household. Use the banner on the Overview page.</p></div>` : ''}
       <ol class="steps"><li><span class="n">1</span><div><b>Create a SimpleFIN account and link your banks</b><span>Open <a href="${SFIN_CREATE}" target="_blank" rel="noopener">SimpleFIN Bridge</a>. It charges a small yearly fee.</span></div></li><li><span class="n">2</span><div><b>Create a setup token</b><span>SimpleFIN shows a long code. Copy it.</span></div></li><li><span class="n">3</span><div><b>Paste it here</b><span>Each token works once. Keel stores the connection ${Bank.native() ? 'encrypted on this computer' : 'on this device only'} and leaves it out of backups.</span></div></li></ol>
       ${can() ? `<label class="field"><span>SimpleFIN setup token</span><textarea class="input" id="sfin-token" rows="3" placeholder="Paste the token from SimpleFIN"${blocked ? ' disabled' : ''}></textarea></label><div><button class="btn primary" data-act="bank-connect"${blocked || Bank.busy ? ' disabled' : ''}>${Bank.busy ? 'Connecting…' : 'Connect'}</button></div><p style="font-size:13px;color:var(--ink-2)">Prefer not to pay? Download a CSV from your bank's website and import it. It is free. <button class="btn quiet" data-act="import">Import a CSV</button></p>` : ''}
     </div></div>`;
@@ -1604,7 +1662,7 @@ VIEWS.forecast = () => {
   </div></div>`;
   const assume = explain([['Cash and savings today', money(m.liquid)], ['Credit card balances', money(-m.owed)], ['Starting point', money(m.start), true],
     ['Scheduled income', money(m.recIncMo) + '/mo'], ['Other income, average', money(m.otherInc) + '/mo'], ['Scheduled bills, your share', money(-m.recBillMo) + '/mo'], ['Everyday spending, average', money(-m.flex) + '/mo'], ['Owed back to you', money(m.expected) + ' next month']],
-    `Averages use your last ${m.n || 0} full months. Scheduled items come from the Recurring page, with yearly costs in the month they are due.`);
+    `Averages use your last ${m.n || 0} full months. Scheduled items come from Budget, under Bills, with yearly costs in the month they are due.`);
   const table = `<div class="table-wrap"><table><thead><tr><th>Month</th><th>Income</th><th>Bills</th><th>Everyday</th>${scnOn ? '<th>What-if costs</th>' : ''}<th>Cash at end</th>${scnOn ? '<th>What-if cash</th>' : ''}</tr></thead><tbody>${rows.map(r => `<tr><td>${mShortY(r.ym)}${r.ym === CUR ? ' <span class="chip">rest of month</span>' : ''}</td><td>${money((scnOn ? r.incS : r.inc) + r.back, true)}</td><td>${money(-r.bills, true)}</td><td>${money(-r.flex, true)}</td>${scnOn ? `<td>${money(-(r.extra + r.one), true)}</td>` : ''}<td class="${r.base < 0 ? 'amt neg' : ''}">${money(r.base, true)}</td>${scnOn ? `<td class="${r.what < 0 ? 'amt neg' : ''}">${money(r.what, true)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
   const seg = `<div class="seg" role="group" aria-label="Horizon">${[[6, '6 months'], [12, '12 months']].map(([v, l]) => `<button data-act="fc-months" data-v="${v}" aria-pressed="${fc.months === v}">${l}</button>`).join('')}</div>`;
   const lines = scnOn ? [{ name: 'No change', cls: 's1', values: base }, { name: 'What-if', cls: 's2', values: what }] : [{ name: 'Projected cash', cls: 's1', values: base }];
@@ -1658,7 +1716,7 @@ VIEWS.budget = () => {
       ${can() ? `<form id="smooth-form" class="f2" style="align-items:end"><label class="field"><span>Starting buffer</span><span class="money-in"><input class="input" name="startBuffer" inputmode="decimal" value="${sm.startBuffer || ''}" placeholder="Set aside for lean months"></span></label><div style="display:flex;gap:8px;justify-content:flex-end">${sm.enabled ? '<button class="btn" type="submit">Save</button><button class="btn quiet" type="button" data-act="smooth-off">Turn off</button>' : '<button class="btn primary" type="submit">Turn on</button>'}</div></form>` : ''}
       ${!sm.enabled ? '<p style="font-size:12.5px;color:var(--muted)">When on, your budget plans around this salary in place of the income you expect.</p>' : ''}
     </div></div>`;
-  const acts = btn('bud-fill', 'Fill empty from averages', 'sm', '') + `<a class="btn sm quiet" href="#categories">Organize categories</a>` + btn('export-budget', 'Export budget', 'sm quiet', 'download');
+  const acts = btn('bud-fill', 'Fill empty from averages', 'sm', '') + `<a class="btn sm quiet" href="#prefs-categories">Organize categories</a>` + btn('export-budget', 'Export budget', 'sm quiet', 'download');
   return `<div class="wrap">${head('Budget', mLong(ym), stepper)}${sampleBanner()}${carried}
     <div class="tiles"><div class="tile"><span class="tile-label">${useSalary ? 'Your salary' : 'Expected income'}</span><span class="tile-value">${money(planInc, true)}</span><span class="tile-sub">${money(gotInc, true)} received</span></div><div class="tile"><span class="tile-label">Budgeted spending</span><span class="tile-value">${money(planExp, true)}</span><span class="tile-sub">${expCats.filter(c => b[c.id] > 0).length} categories</span></div><div class="tile"><span class="tile-label">Spent so far</span><span class="tile-value">${money(spent, true)}</span><span class="tile-sub">${planExp > 0 ? statusChip(spent, planExp) : 'Set budgets below'}</span></div><div class="tile"><span class="tile-label">Left to budget</span><span class="tile-value"${left < 0 ? ' style="color:var(--neg)"' : ''}>${money(left, true)}</span><span class="tile-sub">${left < 0 ? `<span class="chip crit">${ic('alert')}Budget exceeds income</span>` : left > 0.5 ? 'Assign it or save it' : `<span class="chip ok">${ic('check')}Every dollar has a job</span>`}</span>${explain([[useSalary ? 'Salary' : 'Expected income', money(planInc)], ['Budgeted spending', money(-planExp)], ['Left to budget', money(left), true]], 'Rollover amounts are not new money, so they stay out of this number.')}</div></div>
     <div class="page-head" style="margin-top:-4px"><p class="note">Shared costs count at your share. Pending reimbursements do not count as spending. Select the ${ic('roll')} button on a category to roll its leftover money into next month.</p><div class="head-actions">${acts}</div></div>
@@ -1754,15 +1812,31 @@ VIEWS.categories = () => {
   const rules = S.settings.rules;
   const rulesCard = `<div class="card"><div class="card-head"><div><h2>Rules</h2><p>Merchants containing this text get this category automatically</p></div>${rules.length && can() ? `<button class="btn sm" data-act="apply-rules">Apply to uncategorized</button>` : ''}</div><div class="card-body"><div class="rows">${rules.length ? rules.map(r => `<div class="row"><div class="row-main"><div class="row-title">“${esc(r.match)}”</div><div class="row-sub">becomes ${esc(catName(r.categoryId))}</div></div>${can() ? `<button class="icon-btn" data-act="del-rule" data-id="${r.id}" aria-label="Delete rule">${ic('trash')}</button>` : ''}</div>`).join('') : '<div class="empty">No rules yet. Add one below, or tick “Always use this category” when you edit a transaction.</div>'}</div>
     ${can() ? `<form id="rule-form" class="f2" style="margin-top:12px;align-items:end"><label class="field"><span>Merchant contains</span><input class="input" name="match" required placeholder="e.g. greenleaf"></label><label class="field"><span>Category</span><select class="input" name="categoryId">${catOptions('groceries')}</select></label><div style="grid-column:1/-1;display:flex;justify-content:flex-end"><button class="btn" type="submit">${ic('plus')}Add rule</button></div></form>` : ''}</div></div>`;
+  return `<div class="wrap">${head('Categories', S.settings.categories.length + ' categories in ' + S.settings.groups.length + ' groups')}${sampleBanner()}<div class="grid g-half" style="align-items:start"><div class="col">${groups}${can() ? `<div><button class="btn" data-act="add-group">${ic('plus')}Add group</button></div>` : ''}</div><div class="col">${rulesCard}</div></div></div>`;
+};
+
+function dataCard() {
   const confirming = S.confirm === 'reset', restoring = S.confirm === 'restore' && S._restore;
-  const dataCard = `<div class="card"><div class="card-head"><div><h2>Your data</h2><p>${Store.kind === 'db' ? 'Stored privately in your Claude account. Nobody else who opens this page can see it.' : Store.kind === 'local' ? 'Stored in this browser only.' : 'Not saved.'} You own it and can take all of it with you.</p></div></div><div class="card-body" style="display:flex;flex-direction:column;gap:12px">
-    ${hasUpdates() ? `<div class="row-line" style="padding:8px 10px;border-radius:var(--r-sm);background:var(--surface-2)"><span class="note">Keel ${esc((S.update && S.update.current) || '')}. ${updateStatusText()}</span><button class="btn sm" data-act="update-check">Check for updates</button></div>` : ''}
+  return `<div class="card"><div class="card-head"><div><h2>Your data</h2><p>${Store.kind === 'db' ? 'Stored privately in your Claude account. Nobody else who opens this page can see it.' : Store.kind === 'local' ? 'Stored in this browser only.' : 'Not saved.'} You own it and can take all of it with you.</p></div></div><div class="card-body" style="display:flex;flex-direction:column;gap:12px">
     <div style="display:flex;gap:8px;flex-wrap:wrap">${btn('export-csv', 'Transactions (CSV)', '', 'download')}${btn('export-budget', 'Budgets (CSV)', '', 'download')}${btn('export-json', 'Everything (JSON backup)', '', 'download')}</div>
     ${can() ? `<label class="field"><span>Restore from a JSON backup</span><input class="input" type="file" accept=".json,application/json" data-change="restore-file" style="padding-top:6px"><small>Replaces everything here with the backup's contents.</small></label>` : ''}
     ${restoring ? `<div class="banner warn"><p><b>Replace all data with ${esc(S._restore.name)}?</b> It holds ${S._restore.count} transactions and ${S._restore.settings.accounts ? S._restore.settings.accounts.length : 0} accounts.</p><div class="acts"><button class="btn quiet" data-act="cancel-confirm">Cancel</button><button class="btn danger" data-act="restore-apply">Replace everything</button></div></div>` : ''}
     <div class="chips">${can() ? (confirming ? `<button class="btn quiet" data-act="cancel-confirm">Cancel</button><button class="btn danger" data-act="reset-all">Delete everything for good</button>` : `<button class="btn quiet" data-act="ask-reset" style="color:var(--crit)">${ic('trash')}Delete all data</button>`) : ''}</div></div></div>`;
-  return `<div class="wrap">${head('Categories', S.settings.categories.length + ' categories in ' + S.settings.groups.length + ' groups')}${sampleBanner()}<div class="grid g-half" style="align-items:start"><div class="col">${groups}${can() ? `<div><button class="btn" data-act="add-group">${ic('plus')}Add group</button></div>` : ''}</div><div class="col">${rulesCard}${dataCard}</div></div></div>`;
-};
+}
+function updatesCard() {
+  const body = hasUpdates()
+    ? `<div class="row-line"><span class="note">You have Keel ${esc((S.update && S.update.current) || '')}. ${updateStatusText()}</span><button class="btn sm" data-act="update-check">Check for updates</button></div><p class="note">Keel checks on its own when it opens and every 6 hours.</p>`
+    : `<p class="note">${window.Capacitor ? 'New versions arrive when you rebuild the app from Xcode.' : inClaude() ? 'This page always runs the newest version of Keel. The Mac and Windows apps check for updates on their own.' : 'This version loads the newest files each time it opens.'}</p>`;
+  return `<div class="card"><div class="card-head"><div><h2>App updates</h2><p>Keep Keel current without reinstalling</p></div></div><div class="card-body" style="display:flex;flex-direction:column;gap:8px">${body}</div></div>`;
+}
+function tabsCard() {
+  const order = navOrder(), hidden = new Set(S.settings.nav.hidden || []);
+  const mv = (id, dir, off) => can() ? `<button class="icon-btn" id="nav-move-${id}-${dir}" data-act="nav-move" data-id="${id}" data-dir="${dir}" aria-label="Move ${TABS[id].label} ${dir < 0 ? 'up' : 'down'}"${off ? ' disabled style="opacity:.3"' : ''}>${ic(dir < 0 ? 'up' : 'down')}</button>` : '';
+  return `<div class="card"><div class="card-head"><div><h2>Tabs</h2><p>Put the tabs you use most at the top. Hide the ones you never open.</p></div></div><div class="card-body"><div class="rows">${order.map((id, i) => `<div class="row"><div style="display:flex">${mv(id, -1, i === 0)}${mv(id, 1, i === order.length - 1)}</div><svg viewBox="0 0 24 24" aria-hidden="true" style="width:18px;height:18px;fill:none;stroke:var(--ink-2);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none">${ICON[TABS[id].icon]}</svg><div class="row-main"><div class="row-title">${TABS[id].label}</div>${TABS[id].subs ? `<div class="row-sub">${TABS[id].subs.map(x => x[1]).join(' · ')}</div>` : ''}</div>${ALWAYS_SHOWN.has(id) ? '<span class="note">Always shown</span>' : `<label class="switch"><input type="checkbox" id="nav-show-${id}" data-change="nav-show" data-id="${id}"${hidden.has(id) ? '' : ' checked'}${can() ? '' : ' disabled'}> Show</label>`}</div>`).join('')}</div></div></div>`;
+}
+VIEWS['prefs-general'] = () => `<div class="wrap">${head('Settings', 'App, tabs and your data')}${sampleBanner()}<div class="grid g-half" style="align-items:start"><div class="col">${updatesCard()}${tabsCard()}</div><div class="col">${dataCard()}</div></div></div>`;
+// Each section of a tab, by the key viewKey() gives.
+Object.assign(VIEWS, { 'accounts-balances': VIEWS.accounts, 'transactions-all': VIEWS.transactions, 'transactions-owed': VIEWS['settle-up'], 'budget-monthly': VIEWS.budget, 'budget-bills': VIEWS.recurring, 'budget-goals': VIEWS.goals, 'reports-cashflow': VIEWS['cash-flow'], 'reports-forecast': VIEWS.forecast, 'prefs-categories': VIEWS.categories });
 
 function viewLoading() {
   return `<div class="wrap"><div class="loading"><div class="pulse"></div>${S.slow ? '<b style="color:var(--ink)">Your saved data is not reachable yet.</b><br>It will appear here as soon as it loads. Check your connection if this lasts.' : 'Loading your budget…'}</div></div>`;
@@ -1777,7 +1851,7 @@ function viewOnboard() {
 const mainEl = document.getElementById('main');
 function renderNav() {
   const att = S.phase === 'ready' && S.settings && IX ? attention().filter(a => a.sev !== 'info').length : 0;
-  document.getElementById('nav').innerHTML = NAV.map(([id, label]) => `<a href="#${id}"${S.route === id ? ' aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[id]}</svg>${label}${id === 'overview' && att ? `<span class="badge" title="${att} items need attention">${att}</span>` : ''}</a>`).join('');
+  document.getElementById('nav').innerHTML = navShown().map(id => `<a href="#${id}"${S.route === id ? ' aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[TABS[id].icon]}</svg>${TABS[id].label}${id === 'overview' && att ? `<span class="badge" title="${att} items need attention">${att}</span>` : ''}</a>`).join('');
 }
 let rendering = false, renderAgain = false;
 function render() {
@@ -1794,15 +1868,24 @@ function renderNow() {
   if (S.phase === 'empty' || !S.settings) { mainEl.innerHTML = viewOnboard(); return; }
   const a = document.activeElement, fid = a && a.id && mainEl.contains(a) ? a.id : null;
   let ss = null, se = null; try { if (fid) { ss = a.selectionStart; se = a.selectionEnd; } } catch (e) {}
-  const openIdx = [...mainEl.querySelectorAll('details')].map((d, i) => d.open ? i : -1).filter(i => i >= 0), sameRoute = mainEl.dataset.route === S.route;
+  const openIdx = [...mainEl.querySelectorAll('details')].map((d, i) => d.open ? i : -1).filter(i => i >= 0), sameRoute = mainEl.dataset.route === viewKey();
   for (const k in CH) delete CH[k];
-  mainEl.innerHTML = (VIEWS[S.route] || VIEWS.overview)();
-  mainEl.dataset.route = S.route;
+  mainEl.innerHTML = (VIEWS[viewKey()] || VIEWS.overview)();
+  mainEl.dataset.route = viewKey();
   if (sameRoute) { const all = mainEl.querySelectorAll('details'); openIdx.forEach(i => { if (all[i]) all[i].open = true; }); }
   if (fid) { const el = document.getElementById(fid); if (el) { el.focus({ preventScroll: true }); try { if (ss !== null) el.setSelectionRange(ss, se); } catch (e) {} } }
   drawCharts();
 }
-function readHash() { const h = location.hash.replace('#', ''); S.route = NAV.some(n => n[0] === h) ? h : 'overview'; }
+// #budget opens the section you used last; #budget-bills opens that section.
+function readHash() {
+  const h = location.hash.replace('#', '');
+  let route = 'overview', sub = null;
+  if (LEGACY[h]) [route, sub] = LEGACY[h];
+  else { const i = h.indexOf('-'), r = i < 0 ? h : h.slice(0, i); if (TABS[r]) { route = r; sub = i < 0 ? null : h.slice(i + 1); } }
+  const subs = TABS[route].subs;
+  if (subs) { if (!subs.some(x => x[0] === sub)) sub = S.ui.lastSub[route] || subs[0][0]; S.ui.lastSub[route] = sub; } else sub = null;
+  S.route = route; S.sub = sub;
+}
 window.addEventListener('hashchange', () => { readHash(); S.confirm = null; render(); window.scrollTo(0, 0); });
 let toastT = null;
 function toast(msg, action) {
@@ -1884,6 +1967,9 @@ function renderModal(focus) {
       <label class="field"><span>Enter its budget</span><select class="input" name="period"><option value="monthly"${c.period === 'yearly' ? '' : ' selected'}>Per month</option><option value="yearly"${c.period === 'yearly' ? ' selected' : ''}>Per year</option></select><small>A yearly amount is split evenly across the 12 months.</small></label>
       <label class="check"><input type="checkbox" name="autoSpread"${c.autoSpread ? ' checked' : ''}> <span>Spread big payments over the months they cover. Paying $900 when the budget is $150 a month counts $150 in each of the next 6 months. Includes payments from the last 12 months.</span></label>
       ${m.data.cat ? '<small style="color:var(--muted)">Deleting moves its transactions to Uncategorized.</small>' : ''}`;
+  } else if (m.type === 'help') {
+    title = 'About ' + HELP[m.data.k].title; submit = null;
+    body = helpBody(m.data.k);
   } else if (m.type === 'group') {
     const g = m.data.grp || { name: '', type: 'expense' }, used = m.data.grp ? S.settings.categories.filter(c => c.group === g.id).length : 0;
     title = m.data.grp ? 'Edit group' : 'Add group'; del = !!m.data.grp && !['income', 'transfers', 'other'].includes(g.id);
@@ -1979,7 +2065,7 @@ function importBody() {
     ${d.numDates ? `<label class="field"><span>Dates in this file are</span><select class="input" data-change="import-order"><option value="0"${d.dayFirst ? '' : ' selected'}>Month first (12/31)</option><option value="1"${d.dayFirst ? ' selected' : ''}>Day first (31/12)</option></select></label>` : ''}
     <label class="field"><span>Category column</span><select class="input" data-change="import-map" data-k="cat">${opt(mp.cat, 'None')}</select></label><label class="field"><span>Into account</span><select class="input" data-change="import-acct">${acctOptions(d.accountId, true)}</select></label></div>
     <div class="table-wrap"><table class="preview"><thead><tr><th>Date</th><th class="l">Description</th><th class="l">Category</th><th>Amount</th></tr></thead><tbody>${parsed.slice(0, 6).map(t => `<tr><td>${t.date}</td><td class="l" style="max-width:260px;overflow:hidden;text-overflow:ellipsis">${esc(t.merchant)}</td><td class="l">${esc(catName(t.categoryId))}</td><td class="${t.amount > 0 ? 'amt pos' : ''}">${t.amount > 0 ? signed(t.amount) : money(t.amount)}</td></tr>`).join('') || '<tr><td colspan="4">No rows match these columns yet.</td></tr>'}</tbody></table></div>
-    <p style="font-size:13px;color:var(--ink-2)"><b>${fresh.length}</b> new transactions ready${parsed.length - fresh.length ? `, ${parsed.length - fresh.length} duplicates skipped` : ''}${d.rows.length - parsed.length ? `, ${d.rows.length - parsed.length} rows could not be read` : ''}. Imports do not change account balances, so update the balance on the Accounts page afterward.</p>`;
+    <p style="font-size:13px;color:var(--ink-2)"><b>${fresh.length}</b> new transactions ready${parsed.length - fresh.length ? `, ${parsed.length - fresh.length} duplicates skipped` : ''}${d.rows.length - parsed.length ? `, ${d.rows.length - parsed.length} rows could not be read` : ''}. Imports do not change account balances, so update the balance under Accounts afterward.</p>`;
 }
 
 /* ---------- export ---------- */
@@ -2017,7 +2103,7 @@ function budgetCSV() {
 }
 
 /* ---------- events ---------- */
-const READ_OK = ['modal-close', 'nw-range', 'cf-range', 'cf-month', 'bud-prev', 'bud-next', 'bud-today', 'tx-more', 'clear-filters', 'export-csv', 'export-json', 'export-budget', 'copy-text', 'copy-request', 'cancel-confirm', 'drill', 'show-uncat', 'fc-months', 'fc-reset', 'toggle-hide', 'show-internal', 'update-install', 'update-check'];
+const READ_OK = ['modal-close', 'nw-range', 'cf-range', 'cf-month', 'bud-prev', 'bud-next', 'bud-today', 'tx-more', 'clear-filters', 'export-csv', 'export-json', 'export-budget', 'copy-text', 'copy-request', 'cancel-confirm', 'drill', 'show-uncat', 'fc-months', 'fc-reset', 'toggle-hide', 'show-internal', 'update-install', 'update-check', 'help'];
 document.addEventListener('click', async e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const act = el.dataset.act, id = el.dataset.id;
@@ -2101,6 +2187,11 @@ document.addEventListener('click', async e => {
     case 'bank-disconnect': await Bank.disconnect(); S.confirm = null; S.settings.bank = { ...S.settings.bank, lastError: null, messages: [], found: [] }; changed('settings'); toast('Bank disconnected. Your imported transactions stay.'); break;
     case 'update-install': if (hasUpdates()) window.keelNative.updates.install(); break;
     case 'update-check': if (hasUpdates()) { S.update = { ...(S.update || {}), status: 'checking' }; render(); window.keelNative.updates.check(); } break;
+    case 'help': { const k = el.dataset.k; if (HELP[k]) openModal('help', { k }); break; }
+    case 'nav-move': {
+      const arr = navOrder(), i = arr.indexOf(id), j = i + (+el.dataset.dir);
+      if (i < 0 || j < 0 || j >= arr.length) break; [arr[i], arr[j]] = [arr[j], arr[i]]; S.settings.nav = { ...S.settings.nav, order: arr }; changed('settings'); break;
+    }
     case 'cat-move': {
       const arr = [...S.settings.categories], i = arr.findIndex(x => x.id === id), dir = +el.dataset.dir; if (i < 0) break;
       let j = i + dir; while (j >= 0 && j < arr.length && arr[j].group !== arr[i].group) j += dir;
@@ -2188,6 +2279,7 @@ document.addEventListener('change', e => {
   if (k === 'budget') { const v = parseMoney(el.value), c = S.settings.categories.find(x => x.id === el.dataset.cat), amt = v === null ? 0 : Math.abs(v); setBudget(S.ui.budMonth, el.dataset.cat, c && c.period === 'yearly' ? amt / 12 : amt); return; }
   if (k === 'budget-period') { const c = S.settings.categories.find(x => x.id === el.dataset.cat); if (c) { c.period = el.value === 'yearly' ? 'yearly' : 'monthly'; const mo = budgetFor(S.ui.budMonth).map[c.id] || 0; changed('settings'); toast(c.period === 'yearly' ? `${c.name}: enter a yearly amount.${mo ? ' ' + moneyT(mo * 12, true) + ' a year is ' + moneyT(mo, true) + ' a month.' : ''}` : `${c.name}: enter a monthly amount.`); } return; }
   if (k === 'payoff-extra') { const v = parseMoney(el.value); S.settings.payoff = { ...S.settings.payoff, extra: Math.max(0, Math.abs(v || 0)) }; changed('settings'); return; }
+  if (k === 'nav-show') { const h = new Set(S.settings.nav.hidden || []); if (el.checked) h.delete(el.dataset.id); else h.add(el.dataset.id); S.settings.nav = { ...S.settings.nav, hidden: [...h] }; changed('settings'); return; }
   if (k === 'bank-auto') { S.settings.bank = { ...S.settings.bank, autoSync: el.checked }; changed('settings'); return; }
   if (k === 'pool-acct') { const ids = new Set(poolChosen()); if (el.checked) ids.add(el.value); else ids.delete(el.value); if (!ids.size) { el.checked = true; toast('Keep at least one account in the pot.'); return; } S.settings.pool = { ...S.settings.pool, ids: [...ids] }; changed('settings'); return; }
   if (k === 'trial-days') { S.settings.trials = { ...S.settings.trials, [el.dataset.k]: { ...(S.settings.trials[el.dataset.k] || {}), days: +el.value } }; changed('settings'); return; }
@@ -2237,7 +2329,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (S.modal || S.phase !== 'ready' || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
-  if (e.key === '/') { e.preventDefault(); if (S.route !== 'transactions') { S.route = 'transactions'; history.pushState(null, '', '#transactions'); render(); } const q = document.getElementById('f-q'); if (q) q.focus(); }
+  if (e.key === '/') { e.preventDefault(); if (viewKey() !== 'transactions-all') { S.route = 'transactions'; S.sub = 'all'; S.ui.lastSub.transactions = 'all'; history.pushState(null, '', '#transactions-all'); render(); } const q = document.getElementById('f-q'); if (q) q.focus(); }
   else if (e.key === 'n' && can()) { e.preventDefault(); openModal('tx'); }
 });
 document.addEventListener('submit', e => {

@@ -4,7 +4,7 @@ const fs = require('fs'), path = require('path'), vm = require('vm');
 
 const EXPORTS = ['S', 'Store', 'Bank', 'reindex', 'defaultSettings', 'normalizeSettings', 'eff', 'monthStats', 'budgetStats', 'buildSpread',
   'carryFor', 'occurrences', 'simulatePayoff', 'parseCSV', 'parseAnyDate', 'guessDayFirst', 'parseMoney', 'csvCell', 'addM', 'applyBankData',
-  'sfinDecodeToken', 'syncBank', 'sampleBanner', 'insertTx', 'withUndo', 'undoDelete', 'removeTx', 'changed'];
+  'sfinDecodeToken', 'syncBank', 'sampleBanner', 'insertTx', 'withUndo', 'undoDelete', 'removeTx', 'changed', 'readHash', 'navShown', 'viewKey', 'TABS', 'HELP', 'VIEWS'];
 
 function element() {
   const el = { innerHTML: '', textContent: '', dataset: {}, style: {}, classList: { add() {}, remove() {}, toggle() {} },
@@ -27,5 +27,5 @@ module.exports = function loadKeel({ stored = null, fetch = null } = {}) {
     document: { getElementById: id => els[id] || (els[id] = element()), body: element(), documentElement: element(), createElement: element, addEventListener() {}, querySelectorAll: () => [], querySelector: () => null, visibilityState: 'visible' } };
   ctx.window = ctx;
   vm.runInNewContext(`${parts[0]}\nwindow.keel = { ${EXPORTS.join(', ')} };\nboot();\n${parts[1]}`, ctx, { filename: 'keel-budget.html' });
-  return { ...ctx.keel, disk, localStorage, fire: name => (listeners[name] || []).forEach(f => f({})) };
+  return { ...ctx.keel, disk, localStorage, location: ctx.location, fire: name => (listeners[name] || []).forEach(f => f({})) };
 };
