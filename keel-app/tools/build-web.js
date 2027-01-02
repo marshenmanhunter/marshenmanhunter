@@ -22,6 +22,7 @@ function replaceOnce(from, to, label) {
 page = page
   .replace(/<title>[^<]*<\/title>\n/, '')
   .replace(/<meta name="claude:viewport-fit-sides"[^>]*>\n/, '')
+  .replace(/<meta name="claude:search"[^>]*>\n/, '')
   .replace(/<link rel="preconnect"[^>]*>\n/g, '')
   .replace(/<link rel="stylesheet" href="https:\/\/fonts\.googleapis\.com[^>]*>\n/, '');
 if (/fonts\.googleapis/.test(page)) throw new Error('build-web: Google Fonts link still present');
